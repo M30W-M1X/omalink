@@ -1,0 +1,40 @@
+# Maintainer: M30W-M1X <https://github.com/M30W-M1X/omalink>
+pkgname=omalink
+pkgver=3.7.2
+pkgrel=1
+pkgdesc="Android Continuity, Remote Desktop, Trackpad, OS Control, and Live AI Agent companion for Omarchy Linux"
+arch=('any')
+url="https://github.com/M30W-M1X/omalink"
+license=('MIT')
+depends=('python>=3.11' 'systemd')
+optdepends=(
+  'grim: Wayland remote desktop frame capture'
+  'wtype: Wayland remote keyboard input'
+  'wl-clipboard: Universal text and image clipboard sync'
+  'avahi: Automatic LAN mDNS bridge discovery'
+  'qrencode: Live top-bar pairing QR code generation'
+  'libnotify: Phone notification mirroring with OTP & inline reply'
+  'wireplumber: PipeWire volume, audio sink, and desktop-to-phone audio streaming'
+  'brightnessctl: Display brightness control'
+  'wf-recorder: Screen recording toggle'
+)
+source=("${pkgname}-${pkgver}.tar.gz::https://github.com/M30W-M1X/omalink/archive/refs/tags/v${pkgver}.tar.gz")
+sha256sums=('SKIP')
+
+package() {
+  cd "${srcdir}/${pkgname}-${pkgver}"
+
+  install -dm755 "${pkgdir}/usr/share/omalink/bridge"
+  install -dm755 "${pkgdir}/usr/share/omalink/omarchy-plugin"
+  install -Dm644 manifest.json "${pkgdir}/usr/share/omalink/manifest.json"
+  install -Dm644 LICENSE "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
+
+  for f in bridge/omarchy_*.py; do
+    install -Dm644 "$f" "${pkgdir}/usr/share/omalink/${f}"
+  done
+
+  install -Dm644 omarchy-plugin/Panel.qml "${pkgdir}/usr/share/omalink/omarchy-plugin/Panel.qml"
+  install -Dm644 omarchy-plugin/WizardIcon.qml "${pkgdir}/usr/share/omalink/omarchy-plugin/WizardIcon.qml"
+  install -Dm755 omarchy-plugin/status.py "${pkgdir}/usr/share/omalink/omarchy-plugin/status.py"
+  install -Dm755 install.sh "${pkgdir}/usr/share/omalink/install.sh"
+}

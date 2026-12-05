@@ -8,6 +8,7 @@ import '../widgets/avatar_picker_panel.dart';
 import '../widgets/quick_cast_bar.dart';
 import '../widgets/spell_log_view.dart';
 import '../widgets/status_pill.dart';
+import 'arcane_deck_screen.dart';
 import 'continuity_screen.dart';
 import 'desktop_screen.dart';
 import 'sessions_screen.dart';
@@ -113,6 +114,14 @@ class _WizardHomeScreenState extends State<WizardHomeScreen> {
     );
   }
 
+  void _openArcaneDeck() {
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => ArcaneDeckScreen(client: widget.client),
+      ),
+    );
+  }
+
   void _openToolsMenu() {
     showModalBottomSheet<void>(
       context: context,
@@ -155,6 +164,16 @@ class _WizardHomeScreenState extends State<WizardHomeScreen> {
                   onTap: () {
                     Navigator.of(ctx).pop();
                     _openDesktop();
+                  },
+                ),
+                _ToolMenuTile(
+                  icon: Icons.dashboard_customize_rounded,
+                  accent: WizardColors.goldStarlight,
+                  title: 'Arcane Deck (Stream Deck)',
+                  subtitle: 'Landscape macro pad, Port Peek, PC-to-Phone Audio & Unlock',
+                  onTap: () {
+                    Navigator.of(ctx).pop();
+                    _openArcaneDeck();
                   },
                 ),
                 _ToolMenuTile(

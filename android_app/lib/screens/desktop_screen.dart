@@ -126,7 +126,6 @@ class _DesktopScreenState extends State<DesktopScreen> {
       'quality': '${_preset.quality}',
       'fps': '${_preset.fps}',
       if (_selectedOutput.isNotEmpty) 'output': _selectedOutput,
-      if (settings.token.isNotEmpty) 'token': settings.token,
     });
 
     try {

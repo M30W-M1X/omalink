@@ -65,8 +65,18 @@ jobs:
         working-directory: android_app
         run: flutter test
 
+      - name: Decode release keystore (if configured)
+        if: ${{ secrets.OMALINK_KEYSTORE_BASE64 != '' }}
+        run: |
+          echo "${{ secrets.OMALINK_KEYSTORE_BASE64 }}" | base64 --decode > "${{ runner.temp }}/omalink-release.jks"
+          echo "OMALINK_KEYSTORE_PATH=${{ runner.temp }}/omalink-release.jks" >> "$GITHUB_ENV"
+
       - name: Build Android release APK
         working-directory: android_app
+        env:
+          OMALINK_KEYSTORE_PASSWORD: ${{ secrets.OMALINK_KEYSTORE_PASSWORD }}
+          OMALINK_KEY_ALIAS: ${{ secrets.OMALINK_KEY_ALIAS }}
+          OMALINK_KEY_PASSWORD: ${{ secrets.OMALINK_KEY_PASSWORD }}
         run: flutter build apk --release
 
       - name: Generate SHA256SUMS for release artifacts

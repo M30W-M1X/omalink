@@ -499,6 +499,178 @@ class _SessionPeekScreenState extends State<SessionPeekScreen> {
     }
   }
 
+  Future<void> _openWorkspaceDiff() async {
+    final ws = _session.workspace.trim();
+    if (ws.isEmpty) return;
+    final diff = await widget.client.fetchWorkspaceDiff(ws);
+    if (!mounted) return;
+    if (diff == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('No git repository or diff available for this workspace.')),
+      );
+      return;
+    }
+    await showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: WizardColors.surfaceCard,
+      showDragHandle: true,
+      isScrollControlled: true,
+      builder: (ctx) {
+        return DraggableScrollableSheet(
+          expand: false,
+          initialChildSize: 0.72,
+          maxChildSize: 0.94,
+          builder: (_, scrollCtrl) {
+            return Padding(
+              padding: const EdgeInsets.fromLTRB(16, 4, 16, 20),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Icon(Icons.difference_rounded, color: WizardColors.goldStarlight, size: 20),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          'Changes on ${diff.branch} (${diff.files.length} files)',
+                          style: TextStyle(
+                            color: WizardColors.textPrimary,
+                            fontWeight: FontWeight.w800,
+                            fontSize: 15,
+                          ),
+                        ),
+                      ),
+                      if (diff.files.isNotEmpty)
+                        FilledButton.tonal(
+                          onPressed: () async {
+                            final msgCtrl = TextEditingController();
+                            final commitMsg = await showDialog<String>(
+                              context: ctx,
+                              builder: (dCtx) => AlertDialog(
+                                backgroundColor: WizardColors.surfaceCard,
+                                title: Text(
+                                  'Commit Changes',
+                                  style: TextStyle(color: WizardColors.textPrimary),
+                                ),
+                                content: TextField(
+                                  controller: msgCtrl,
+                                  autofocus: true,
+                                  decoration: const InputDecoration(
+                                    labelText: 'Commit message',
+                                  ),
+                                ),
+                                actions: [
+                                  TextButton(
+                                    onPressed: () => Navigator.of(dCtx).pop(),
+                                    child: const Text('Cancel'),
+                                  ),
+                                  FilledButton(
+                                    onPressed: () => Navigator.of(dCtx).pop(msgCtrl.text.trim()),
+                                    child: const Text('Commit'),
+                                  ),
+                                ],
+                              ),
+                            );
+                            msgCtrl.dispose();
+                            if (commitMsg == null || commitMsg.isEmpty) return;
+                            final err = await widget.client.runGitAction(
+                              ws,
+                              'commit',
+                              message: commitMsg,
+                            );
+                            if (!ctx.mounted) return;
+                            Navigator.of(ctx).pop();
+                            if (!mounted) return;
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              SnackBar(
+                                content: Text(err ?? 'Committed: $commitMsg'),
+                                backgroundColor: err != null ? WizardColors.coralError : null,
+                              ),
+                            );
+                          },
+                          child: const Text('Commit'),
+                        ),
+                    ],
+                  ),
+                  const SizedBox(height: 10),
+                  Expanded(
+                    child: ListView(
+                      controller: scrollCtrl,
+                      children: [
+                        if (diff.files.isEmpty)
+                          Text(
+                            'Working tree is clean.',
+                            style: TextStyle(color: WizardColors.textMuted),
+                          )
+                        else ...[
+                          ...diff.files.map((f) => ListTile(
+                                dense: true,
+                                contentPadding: EdgeInsets.zero,
+                                title: Text(
+                                  f.path,
+                                  style: TextStyle(
+                                    color: WizardColors.textPrimary,
+                                    fontSize: 12,
+                                    fontFamily: 'monospace',
+                                  ),
+                                ),
+                                subtitle: Text(
+                                  '${f.status}  +${f.added} / -${f.removed}',
+                                  style: TextStyle(color: WizardColors.textMuted, fontSize: 11),
+                                ),
+                                trailing: IconButton(
+                                  tooltip: 'Revert file',
+                                  icon: Icon(Icons.undo_rounded, size: 18, color: WizardColors.coralError),
+                                  onPressed: () async {
+                                    final err = await widget.client.runGitAction(
+                                      ws,
+                                      'revert_file',
+                                      relPath: f.path,
+                                    );
+                                    if (!ctx.mounted) return;
+                                    Navigator.of(ctx).pop();
+                                    if (!mounted) return;
+                                    ScaffoldMessenger.of(context).showSnackBar(
+                                      SnackBar(
+                                        content: Text(err ?? 'Reverted ${f.path}'),
+                                        backgroundColor: err != null ? WizardColors.coralError : null,
+                                      ),
+                                    );
+                                  },
+                                ),
+                              )),
+                          if (diff.diff.isNotEmpty) ...[
+                            const Divider(),
+                            Container(
+                              width: double.infinity,
+                              padding: const EdgeInsets.all(10),
+                              decoration: BoxDecoration(
+                                color: WizardColors.obsidian,
+                                borderRadius: BorderRadius.circular(10),
+                              ),
+                              child: SelectableText(
+                                diff.diff,
+                                style: TextStyle(
+                                  color: WizardColors.textPrimary,
+                                  fontFamily: 'monospace',
+                                  fontSize: 11,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ],
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            );
+          },
+        );
+      },
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     return AnimatedBuilder(
@@ -525,6 +697,12 @@ class _SessionPeekScreenState extends State<SessionPeekScreen> {
               ],
             ),
             actions: [
+              if (s.workspace.isNotEmpty)
+                IconButton(
+                  tooltip: 'Review Git Diff',
+                  onPressed: () => unawaited(_openWorkspaceDiff()),
+                  icon: Icon(Icons.difference_rounded, color: WizardColors.goldStarlight),
+                ),
               IconButton(
                 tooltip: s.isOpen ? 'Close Session' : 'Dismiss Session',
                 onPressed: _confirmAndCloseCurrent,

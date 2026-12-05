@@ -1,4 +1,48 @@
+import 'dart:convert';
+
 import 'package:shared_preferences/shared_preferences.dart';
+
+class HostProfile {
+  const HostProfile({
+    required this.name,
+    required this.host,
+    this.port = 7842,
+    this.token = '',
+    this.useTls = true,
+    this.tlsFingerprint = '',
+    this.tailscaleHost = '',
+  });
+
+  final String name;
+  final String host;
+  final int port;
+  final String token;
+  final bool useTls;
+  final String tlsFingerprint;
+  final String tailscaleHost;
+
+  Map<String, dynamic> toJson() => {
+        'name': name,
+        'host': host,
+        'port': port,
+        'token': token,
+        'use_tls': useTls,
+        'tls_fingerprint': tlsFingerprint,
+        'tailscale_host': tailscaleHost,
+      };
+
+  factory HostProfile.fromJson(Map<String, dynamic> json) {
+    return HostProfile(
+      name: json['name']?.toString() ?? 'Omarchy',
+      host: json['host']?.toString() ?? '',
+      port: (json['port'] as num?)?.toInt() ?? 7842,
+      token: json['token']?.toString() ?? '',
+      useTls: json['use_tls'] != false,
+      tlsFingerprint: json['tls_fingerprint']?.toString() ?? '',
+      tailscaleHost: json['tailscale_host']?.toString() ?? '',
+    );
+  }
+}
 
 class WizardSettings {
   const WizardSettings({
@@ -22,6 +66,7 @@ class WizardSettings {
     this.avatarStyle = 'classic',
     this.launcherIcon = 'classic',
     this.keepAliveBackground = true,
+    this.savedHosts = const [],
   });
 
   final String host;
@@ -44,6 +89,7 @@ class WizardSettings {
   final String avatarStyle;
   final String launcherIcon;
   final bool keepAliveBackground;
+  final List<HostProfile> savedHosts;
 
   String get httpScheme => useTls ? 'https' : 'http';
   String get wsScheme => useTls ? 'wss' : 'ws';
@@ -52,6 +98,7 @@ class WizardSettings {
   String get wsUrl => '$wsScheme://$host:$port/ws';
   String get terminalWsUrl => '$wsScheme://$host:$port/ws/terminal';
   String get desktopWsUrl => '$wsScheme://$host:$port/ws/desktop';
+  String get audioWsUrl => '$wsScheme://$host:$port/ws/audio';
 
   WizardSettings copyWith({
     String? host,
@@ -74,6 +121,7 @@ class WizardSettings {
     String? avatarStyle,
     String? launcherIcon,
     bool? keepAliveBackground,
+    List<HostProfile>? savedHosts,
   }) {
     return WizardSettings(
       host: host ?? this.host,
@@ -96,6 +144,7 @@ class WizardSettings {
       avatarStyle: avatarStyle ?? this.avatarStyle,
       launcherIcon: launcherIcon ?? this.launcherIcon,
       keepAliveBackground: keepAliveBackground ?? this.keepAliveBackground,
+      savedHosts: savedHosts ?? this.savedHosts,
     );
   }
 }
@@ -121,9 +170,23 @@ class SettingsStore {
   static const _keyAvatarStyle = 'wizard_avatar_style';
   static const _keyLauncherIcon = 'wizard_launcher_icon';
   static const _keyKeepAlive = 'wizard_keep_alive_bg';
+  static const _keySavedHosts = 'wizard_saved_hosts_json';
 
   Future<WizardSettings> load() async {
     final prefs = await SharedPreferences.getInstance();
+    var savedHosts = const <HostProfile>[];
+    final rawHosts = prefs.getString(_keySavedHosts) ?? '';
+    if (rawHosts.isNotEmpty) {
+      try {
+        final decoded = jsonDecode(rawHosts);
+        if (decoded is List) {
+          savedHosts = decoded
+              .whereType<Map<String, dynamic>>()
+              .map(HostProfile.fromJson)
+              .toList();
+        }
+      } catch (_) {}
+    }
     return WizardSettings(
       host: prefs.getString(_keyHost) ?? '192.168.1.100',
       port: prefs.getInt(_keyPort) ?? 7842,
@@ -145,6 +208,7 @@ class SettingsStore {
       avatarStyle: prefs.getString(_keyAvatarStyle) ?? 'classic',
       launcherIcon: prefs.getString(_keyLauncherIcon) ?? 'classic',
       keepAliveBackground: prefs.getBool(_keyKeepAlive) ?? true,
+      savedHosts: savedHosts,
     );
   }
 
@@ -170,5 +234,9 @@ class SettingsStore {
     await prefs.setString(_keyAvatarStyle, settings.avatarStyle);
     await prefs.setString(_keyLauncherIcon, settings.launcherIcon);
     await prefs.setBool(_keyKeepAlive, settings.keepAliveBackground);
+    await prefs.setString(
+      _keySavedHosts,
+      jsonEncode(settings.savedHosts.map((h) => h.toJson()).toList()),
+    );
   }
 }

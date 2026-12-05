@@ -178,15 +178,16 @@ verify_runtime_digests() {
   if ! (
     cd "$target_dir" && sha256sum -c --status <<'EOF_SHA256'
 6023a7773f0c94787b21d147dd9d33610f58c93764eeedbf61e353f6849c0bec  manifest.json
-76f9641b5df82cb17bcbcacae3896ee8adb1dcc1ca2602fda488c5b082afba6f  bridge/omarchy_wizard_bridge.py
-08204f0acf2d2c87221fb12ce76223b4d8fdb8cf1df95ec054a0bee1b8d46b27  bridge/omarchy_control.py
-4390d039415dbd51d65342575361f1bf799f87224040c8c7694227b3a651a894  bridge/omarchy_continuity.py
+127fa14d966648add9f78db45e4e11492cf8b495a8162c2d7009643d1f180d41  bridge/omarchy_wizard_bridge.py
+0755b1572dccdee2eb182882c33bb7e453eaf9b8393b3a1443574492ce79f1f1  bridge/omarchy_audio.py
+c400fa0dbce2e6dd7a28e08795263e49be32a46f9503932ea86b566eb411dc04  bridge/omarchy_control.py
+9f1904f5dcb999abd5bbc6f356829b1687eb1f65d7dfdc755e21dec30a805a0f  bridge/omarchy_continuity.py
 2c708c3e1fc9d1cbd3930fbf8cff55f15c5ca96096e3f2cade152ce641dbad35  bridge/omarchy_desktop.py
-b7dd6b9958741d23d8e5e4c65db0a7311c51779e61b42c1a06a565c32189e749  bridge/omarchy_files.py
+bbfa20d12b3c1eab79e2356f49475f5364cddebe2478ec073308b47f9f486539  bridge/omarchy_files.py
 116a0231c0ea8edf2d19a6150b18fdb19aed83c34556e823b738b73c45bd0fca  bridge/omarchy_pty.py
-66d185f29f85f98a439350b895e46b9a1bc8d16fae195eddcac47e7faabc9ceb  bridge/omarchy_sessions.py
-511bd75e75e2ba730a5691bfc6c1046c0a18ab54fcbbf5f41e06c396857077dc  omarchy-plugin/status.py
-6342c8133e85e2b9023b2126f8106c6571d6ed239136fadd6f119b655578679f  omarchy-plugin/Panel.qml
+b34dc258fe9cfd08e08036e0c1e38e05b3036d4e25e5899d24196fe9de1e244f  bridge/omarchy_sessions.py
+6d421cb6cb971a5a3a528bd8302d0b3c85962b6ce1c6af8d52b5bd0134ed0ee1  omarchy-plugin/status.py
+62b78c50afa129618949b616fa36bf8c258e390ff1587e1470e1f71203639f14  omarchy-plugin/Panel.qml
 8be84d43e8dcd6e935e0707dfbc07f65f0e9abcd08cc3bb04a53611c0dcd27c2  omarchy-plugin/WizardIcon.qml
 EOF_SHA256
   ); then
@@ -315,7 +316,7 @@ if [[ "$UNINSTALL" -eq 1 ]]; then
     omarchy plugin disable "$LEGACY_PLUGIN_ID" 2>/dev/null || true
   fi
   rm -rf "$PLUGIN_DEST" "$LEGACY_PLUGIN_DEST"
-  rm -f "$DEPLOYMENT_FILE"
+  rm -f "$DEPLOYMENT_FILE" "$HOME/.local/bin/omalink-send"
   if [[ "$PURGE" -eq 1 ]]; then
     rm -rf "$CONFIG_DIR"
   fi
@@ -487,6 +488,7 @@ allow_mutable = sys.argv[7] == "1"
 files = (
     "manifest.json",
     "bridge/omarchy_wizard_bridge.py",
+    "bridge/omarchy_audio.py",
     "bridge/omarchy_control.py",
     "bridge/omarchy_continuity.py",
     "bridge/omarchy_desktop.py",
@@ -554,6 +556,15 @@ if [[ "$INSTALL_PLUGIN" -eq 1 && -f "$INSTALL_DIR/manifest.json" && -d "$INSTALL
   cp "$INSTALL_DIR/manifest.json" "$PLUGIN_DEST/manifest.json"
   cp -r "$INSTALL_DIR/omarchy-plugin" "$PLUGIN_DEST/omarchy-plugin"
   chmod +x "$PLUGIN_DEST/omarchy-plugin/status.py" || true
+
+  mkdir -p "$HOME/.local/bin"
+  cat > "$HOME/.local/bin/omalink-send" <<EOF
+#!/usr/bin/env bash
+set -euo pipefail
+[[ \$# -ge 1 ]] || { echo "Usage: omalink-send <file>" >&2; exit 2; }
+exec /usr/bin/python3 "${PLUGIN_DEST}/omarchy-plugin/status.py" --port "${PORT}" --send-file "\$1"
+EOF
+  chmod +x "$HOME/.local/bin/omalink-send" || true
 
   if command -v omarchy >/dev/null 2>&1; then
     if omarchy plugin validate "$PLUGIN_DEST" >/dev/null 2>&1; then

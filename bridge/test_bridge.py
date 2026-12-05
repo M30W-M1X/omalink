@@ -1231,6 +1231,134 @@ class BridgeTests(unittest.TestCase):
         self.assertNotEqual(proc.returncode, 0)
         self.assertIn("unrecognized arguments", proc.stderr)
 
+    def test_otp_extraction_call_media_pause_and_image_clipboard(self) -> None:
+        # 1. OTP extraction detects real 2FA codes and skips non-OTP numbers/years
+        self.assertEqual(omarchy_continuity.extract_otp_code("Your verification code is 482910"), "482910")
+        self.assertEqual(omarchy_continuity.extract_otp_code("GitHub 2FA OTP: 123-456"), "123456")
+        self.assertEqual(omarchy_continuity.extract_otp_code("Copyright 2026 All rights reserved"), "")
+        self.assertEqual(omarchy_continuity.extract_otp_code("Meet at 1234 Main St"), "")
+
+        # 2. Auto-pause desktop media on incoming call and resume on call end
+        omarchy_continuity._PAUSED_MEDIA_BUS = ""
+        dispatched: list[tuple[str, dict]] = []
+
+        def fake_dispatch(action: str, params: dict):
+            dispatched.append((action, params))
+            return True, f"ran {action}"
+
+        with mock.patch.object(
+            omarchy_control,
+            "_read_media_players",
+            return_value=({"bus_name": "org.mpris.MediaPlayer2.spotify", "status": "Playing"}, []),
+        ), mock.patch.object(omarchy_control, "_dispatch_media_action", side_effect=fake_dispatch):
+            paused = omarchy_continuity.handle_call_media_pause_sync("ringing", auto_pause=True)
+            self.assertEqual(paused["action"], "paused")
+            self.assertEqual(dispatched[0][0], "media.pause")
+
+            resumed = omarchy_continuity.handle_call_media_pause_sync("idle", auto_pause=True)
+            self.assertEqual(resumed["action"], "resumed")
+            self.assertEqual(dispatched[1][0], "media.play")
+
+        # 3. Image clipboard rejects invalid PNG header
+        bad_img = omarchy_continuity.set_clipboard_image_sync(b"not-a-png")
+        self.assertFalse(bad_img["ok"])
+
+    def test_git_diff_file_search_dev_ports_and_push_file_endpoints(self) -> None:
+        import subprocess
+
+        async def run_feature_checks() -> None:
+            tok = generate_pairing_token()
+            bridge = OmarchyWizardBridge(host="127.0.0.1", port=0, token=tok)
+            await bridge.start()
+            port = bridge.bound_port
+            try:
+                with tempfile.TemporaryDirectory() as tmpdir:
+                    repo = Path(tmpdir)
+                    subprocess.run(["git", "-C", str(repo), "init"], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                    subprocess.run(["git", "-C", str(repo), "config", "user.email", "test@omalink.local"], check=True)
+                    subprocess.run(["git", "-C", str(repo), "config", "user.name", "Test"], check=True)
+                    sample = repo / "hello.py"
+                    sample.write_text("print('v1')\n", encoding="utf-8")
+                    subprocess.run(["git", "-C", str(repo), "add", "hello.py"], check=True)
+                    subprocess.run(["git", "-C", str(repo), "commit", "-m", "init"], check=True, stdout=subprocess.DEVNULL)
+                    sample.write_text("print('v2')\n", encoding="utf-8")
+
+                    # 1. GET /api/sessions/diff
+                    code, diff_res = await asyncio.to_thread(
+                        _http_json,
+                        f"http://127.0.0.1:{port}/api/sessions/diff?workspace={quote(str(repo))}",
+                        "GET",
+                        tok,
+                    )
+                    self.assertEqual(code, 200)
+                    self.assertTrue(diff_res["ok"])
+                    self.assertEqual(diff_res["files"][0]["path"], "hello.py")
+                    self.assertIn("+print('v2')", diff_res["diff"])
+
+                    # 2. GET /api/files/search
+                    code_s, search_res = await asyncio.to_thread(
+                        _http_json,
+                        f"http://127.0.0.1:{port}/api/files/search?root={quote(str(repo))}&q=hello",
+                        "GET",
+                        tok,
+                    )
+                    self.assertEqual(code_s, 200)
+                    self.assertEqual(search_res["matches"][0]["name"], "hello.py")
+
+                    # 3. POST /api/sessions/git-action (revert_file)
+                    code_g, git_res = await asyncio.to_thread(
+                        _http_json,
+                        f"http://127.0.0.1:{port}/api/sessions/git-action",
+                        "POST",
+                        tok,
+                        {"workspace": str(repo), "action": "revert_file", "path": "hello.py"},
+                    )
+                    self.assertEqual(code_g, 200)
+                    self.assertTrue(git_res["ok"])
+                    self.assertEqual(sample.read_text(encoding="utf-8"), "print('v1')\n")
+
+                    # 4. POST /api/continuity/push-file delivers file_offer to bound phone client
+                    class DummyPhone:
+                        def __init__(self) -> None:
+                            self.client_id = "phone-drop-1"
+                            self.device_name = "Pixel 9"
+                            self.closed = False
+                            self.sent: list[dict] = []
+
+                        async def send_json(self, msg: dict) -> None:
+                            self.sent.append(msg)
+
+                    phone = DummyPhone()
+                    bridge.ws_clients = {phone}  # type: ignore[assignment]
+                    code_f, file_res = await asyncio.to_thread(
+                        _http_json,
+                        f"http://127.0.0.1:{port}/api/continuity/push-file",
+                        "POST",
+                        tok,
+                        {"path": str(sample), "target_client_id": "phone-drop-1"},
+                    )
+                    self.assertEqual(code_f, 200)
+                    self.assertTrue(file_res["ok"])
+                    self.assertEqual(len(phone.sent), 1)
+                    self.assertEqual(phone.sent[0]["type"], "continuity.file_offer")
+                    self.assertEqual(phone.sent[0]["data"]["name"], "hello.py")
+
+                    # 5. GET /api/system/ports
+                    code_p, ports_res = await asyncio.to_thread(
+                        _http_json,
+                        f"http://127.0.0.1:{port}/api/system/ports",
+                        "GET",
+                        tok,
+                    )
+                    self.assertEqual(code_p, 200)
+                    self.assertTrue(ports_res["ok"])
+                    self.assertIsInstance(ports_res["ports"], list)
+            finally:
+                bridge.ws_clients.clear()
+                await bridge.stop()
+
+        asyncio.run(run_feature_checks())
+
 
 if __name__ == "__main__":
     unittest.main()

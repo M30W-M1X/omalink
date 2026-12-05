@@ -34,6 +34,7 @@ from typing import Any
 from urllib.parse import parse_qs, quote, urlparse
 import uuid
 
+import omarchy_audio
 import omarchy_continuity
 import omarchy_control
 import omarchy_desktop
@@ -593,6 +594,8 @@ class OmarchyWizardBridge:
             "theme": omarchy_control.read_theme_palette_sync(),
             "phone": phone,
             "replyable_notification": omarchy_continuity.latest_replyable_notification(),
+            "otp_notification": omarchy_continuity.latest_otp_notification(),
+            "audio_stream_available": omarchy_audio.is_audio_stream_available(),
         }
 
     async def broadcast(self, event_type: str, data: dict[str, Any]) -> None:
@@ -1006,9 +1009,9 @@ class OmarchyWizardBridge:
 
         self._clear_auth_failures(peer_ip)
 
-        # WebSocket upgrades on /ws, /ws/terminal, and /ws/desktop (already authenticated!)
+        # WebSocket upgrades on /ws, /ws/terminal, /ws/desktop, and /ws/audio (already authenticated!)
         if method == "GET" and headers.get("upgrade", "").lower() == "websocket":
-            if path in {"/ws", "/ws/terminal", "/ws/desktop"}:
+            if path in {"/ws", "/ws/terminal", "/ws/desktop", "/ws/audio"}:
                 if path == "/ws/terminal" and not self.use_tls and peer_ip not in {"127.0.0.1", "::1"}:
                     await self._send_http_json(
                         writer,
@@ -1020,6 +1023,8 @@ class OmarchyWizardBridge:
                     await self._handle_websocket(reader, writer, headers)
                 elif path == "/ws/terminal":
                     await self._handle_terminal_websocket(reader, writer, headers, query)
+                elif path == "/ws/audio":
+                    await self._handle_audio_websocket(reader, writer, headers)
                 else:
                     await self._handle_desktop_websocket(reader, writer, headers, query)
                 return
@@ -1035,7 +1040,11 @@ class OmarchyWizardBridge:
             await self._send_http_json(writer, HTTPStatus.BAD_REQUEST, {"error": "Invalid Content-Length"})
             return
 
-        max_body = MAX_UPLOAD_BODY_BYTES if path == "/api/files/upload" else MAX_JSON_BODY_BYTES
+        max_body = (
+            MAX_UPLOAD_BODY_BYTES
+            if path in {"/api/files/upload", "/api/continuity/clipboard/image"}
+            else MAX_JSON_BODY_BYTES
+        )
         if content_length > max_body:
             await self._send_http_json(
                 writer, HTTPStatus.REQUEST_ENTITY_TOO_LARGE, {"error": "Request body too large"}
@@ -1088,15 +1097,28 @@ class OmarchyWizardBridge:
                     writer, HTTPStatus.BAD_REQUEST, {"error": "Missing 'prompt'"}
                 )
                 return
+            chosen_cwd = body.get("cwd")
+            worktree_info: dict[str, Any] | None = None
+            if body.get("worktree") is True:
+                base_ws = str(chosen_cwd or (detect_workspaces()[0] if detect_workspaces() else "")).strip()
+                wt = await asyncio.to_thread(omarchy_sessions.create_isolated_worktree, base_ws, prompt[:24])
+                if not wt.get("ok"):
+                    await self._send_http_json(writer, HTTPStatus.BAD_REQUEST, wt)
+                    return
+                chosen_cwd = wt["path"]
+                worktree_info = wt
             task = await self.start_task(
                 prompt=prompt,
                 agent=body.get("agent"),
                 mode=str(body.get("mode", "auto")),
                 effort=str(body.get("effort", "high")),
-                cwd=body.get("cwd"),
+                cwd=chosen_cwd,
                 conversation_id=body.get("conversation_id"),
             )
-            await self._send_http_json(writer, HTTPStatus.CREATED, {"task": task.to_dict(include_events=True)})
+            resp_payload: dict[str, Any] = {"task": task.to_dict(include_events=True)}
+            if worktree_info:
+                resp_payload["worktree"] = worktree_info
+            await self._send_http_json(writer, HTTPStatus.CREATED, resp_payload)
             return
 
         if path.startswith("/api/tasks/"):
@@ -1143,6 +1165,11 @@ class OmarchyWizardBridge:
             await self._send_http_json(writer, HTTPStatus.OK, state)
             return
 
+        if method == "GET" and path == "/api/system/ports":
+            ports = await omarchy_control.list_dev_ports(self.bound_port)
+            await self._send_http_json(writer, HTTPStatus.OK, {"ok": True, "ports": ports})
+            return
+
         if method == "POST" and path == "/api/system/action":
             action = str(body.get("action", "")).strip()
             params = body.get("params") if isinstance(body.get("params"), dict) else {}
@@ -1169,6 +1196,20 @@ class OmarchyWizardBridge:
                 await self._send_http_json(writer, HTTPStatus.OK, listing)
             except FileNotFoundError as exc:
                 await self._send_http_json(writer, HTTPStatus.NOT_FOUND, {"error": str(exc)})
+            except PermissionError as exc:
+                await self._send_http_json(writer, HTTPStatus.FORBIDDEN, {"error": str(exc)})
+            return
+
+        if method == "GET" and path == "/api/files/search":
+            raw_root = (query.get("root") or [None])[0]
+            q_str = (query.get("q") or [""])[0]
+            try:
+                limit = int((query.get("limit") or ["25"])[0])
+            except ValueError:
+                limit = 25
+            try:
+                res = await omarchy_files.search_files(raw_root, q_str, limit=limit)
+                await self._send_http_json(writer, HTTPStatus.OK, res)
             except PermissionError as exc:
                 await self._send_http_json(writer, HTTPStatus.FORBIDDEN, {"error": str(exc)})
             return
@@ -1368,6 +1409,35 @@ class OmarchyWizardBridge:
                 await self._send_http_json(writer, status_code, res)
                 return
 
+        if method == "GET" and path == "/api/sessions/diff":
+            workspace = (query.get("workspace") or [""])[0]
+            if not workspace.strip():
+                await self._send_http_json(writer, HTTPStatus.BAD_REQUEST, {"error": "Missing 'workspace'"})
+                return
+            res = await asyncio.to_thread(omarchy_sessions.read_workspace_git_diff, workspace)
+            await self._send_http_json(writer, HTTPStatus.OK if res.get("ok") else HTTPStatus.BAD_REQUEST, res)
+            return
+
+        if method == "POST" and path == "/api/sessions/git-action":
+            workspace = str(body.get("workspace", "")).strip()
+            action = str(body.get("action", "")).strip()
+            rel_path = str(body.get("path", "")).strip()
+            msg = str(body.get("message", "")).strip()
+            if not workspace or not action:
+                await self._send_http_json(
+                    writer, HTTPStatus.BAD_REQUEST, {"error": "Missing 'workspace' or 'action'"}
+                )
+                return
+            res = await asyncio.to_thread(
+                omarchy_sessions.run_workspace_git_action,
+                workspace,
+                action,
+                rel_path=rel_path,
+                message=msg,
+            )
+            await self._send_http_json(writer, HTTPStatus.OK if res.get("ok") else HTTPStatus.BAD_REQUEST, res)
+            return
+
         if method == "GET" and path == "/api/pairing/info":
             uri = self.pairing_uri()
             qr_b64 = ""
@@ -1508,9 +1578,71 @@ class OmarchyWizardBridge:
                 caller=caller,
                 can_reply=bool(body.get("can_reply", False)),
                 reply_id=str(body.get("reply_id", "")),
+                call_state=str(body.get("call_state", "")),
+                auto_pause_media=bool(body.get("auto_pause_media", True)),
             )
             await self.broadcast("continuity.notify", entry)
             await self._send_http_json(writer, HTTPStatus.OK, {"ok": True, "entry": entry})
+            return
+
+        if method == "POST" and path == "/api/continuity/call-state":
+            call_state = str(body.get("call_state", "")).strip()
+            auto_pause = bool(body.get("auto_pause_media", True))
+            res = await omarchy_continuity.handle_call_media_pause(call_state, auto_pause=auto_pause)
+            await self._send_http_json(writer, HTTPStatus.OK, res)
+            return
+
+        if method == "GET" and path == "/api/continuity/clipboard/image":
+            res = await omarchy_continuity.get_clipboard_image()
+            await self._send_http_json(writer, HTTPStatus.OK if res.get("ok") else HTTPStatus.BAD_REQUEST, res)
+            return
+
+        if method == "POST" and path == "/api/continuity/clipboard/image":
+            b64_data = str(body.get("data_base64", "")).strip()
+            if not b64_data:
+                await self._send_http_json(writer, HTTPStatus.BAD_REQUEST, {"error": "Missing 'data_base64'"})
+                return
+            try:
+                raw_png = base64.b64decode(b64_data, validate=True)
+            except Exception:
+                await self._send_http_json(writer, HTTPStatus.BAD_REQUEST, {"error": "Invalid base64 image payload"})
+                return
+            res = await omarchy_continuity.set_clipboard_image(raw_png, notify=bool(body.get("notify", True)))
+            await self._send_http_json(writer, HTTPStatus.OK if res.get("ok") else HTTPStatus.BAD_REQUEST, res)
+            return
+
+        if method == "POST" and path == "/api/continuity/push-file":
+            raw_path = str(body.get("path", "")).strip()
+            target_client_id = str(body.get("target_client_id", "")).strip()
+            if not raw_path:
+                await self._send_http_json(writer, HTTPStatus.BAD_REQUEST, {"error": "Missing 'path'"})
+                return
+            try:
+                resolved = omarchy_files._resolve_existing_path(raw_path)
+            except PermissionError as exc:
+                await self._send_http_json(writer, HTTPStatus.FORBIDDEN, {"error": str(exc)})
+                return
+            if resolved.is_symlink() or not resolved.is_file():
+                await self._send_http_json(writer, HTTPStatus.NOT_FOUND, {"error": "File not found"})
+                return
+            size = resolved.stat().st_size
+            if size > omarchy_files.MAX_TRANSFER_BYTES:
+                await self._send_http_json(writer, HTTPStatus.REQUEST_ENTITY_TOO_LARGE, {"error": "File exceeds 40 MB limit"})
+                return
+            active_clients = [c for c in list(self.ws_clients) if not c.closed]
+            target = None
+            if target_client_id:
+                target = next((c for c in active_clients if c.client_id == target_client_id), None)
+            elif len(active_clients) == 1:
+                target = active_clients[0]
+            if target is None:
+                await self._send_http_json(
+                    writer, HTTPStatus.CONFLICT, {"ok": False, "error": "Target phone connection is not active"}
+                )
+                return
+            offer = {"path": str(resolved), "name": resolved.name, "size": size}
+            await target.send_json({"type": "continuity.file_offer", "ts": utc_now_iso(), "data": offer})
+            await self._send_http_json(writer, HTTPStatus.OK, {"ok": True, "offer": offer})
             return
 
         if method == "POST" and path == "/api/continuity/reply":
@@ -1617,6 +1749,59 @@ class OmarchyWizardBridge:
         if client is None:
             return
         await omarchy_desktop.handle_desktop_websocket(client, query)
+
+    async def _handle_audio_websocket(
+        self,
+        reader: asyncio.StreamReader,
+        writer: asyncio.StreamWriter,
+        headers: dict[str, str],
+    ) -> None:
+        client = await self._upgrade_websocket(reader, writer, headers)
+        if client is None:
+            return
+        stop_event = asyncio.Event()
+
+        async def _reader_loop() -> None:
+            try:
+                while not client.closed:
+                    frame = await client.read_frame()
+                    if frame is None:
+                        break
+                    opcode, payload = frame
+                    if opcode == 0x8:
+                        break
+                    if opcode == 0x9:
+                        await client.send_frame(0xA, payload)
+                    elif opcode == 0x1:
+                        try:
+                            msg = json.loads(payload.decode("utf-8", errors="replace"))
+                            if isinstance(msg, dict) and msg.get("type") == "stop":
+                                break
+                        except Exception:
+                            pass
+            finally:
+                stop_event.set()
+
+        reader_task = asyncio.create_task(_reader_loop())
+        try:
+            if not omarchy_audio.is_audio_stream_available():
+                await client.send_json({"type": "error", "message": "pw-record is not installed on this host"})
+                return
+            await client.send_json({
+                "type": "ready",
+                "sample_rate": omarchy_audio.SAMPLE_RATE,
+                "channels": omarchy_audio.CHANNELS,
+                "frame_bytes": omarchy_audio.FRAME_BYTES,
+                "format": "s16le",
+            })
+            async for chunk in omarchy_audio.stream_desktop_audio_frames(stop_event):
+                if client.closed or stop_event.is_set():
+                    break
+                await client.send_frame(0x2, chunk)
+        finally:
+            stop_event.set()
+            reader_task.cancel()
+            await client.close()
 
     async def _handle_websocket(
         self,

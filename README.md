@@ -30,13 +30,14 @@
 
 ## Quick Install
 
-### Option 1 — Omarchy Plugin Marketplace (1 Command)
+### Option 1 — Omarchy Plugin Marketplace
 
 ```bash
-omarchy plugin add https://github.com/M30W-M1X/omalink.git --enable
+omarchy plugin add https://github.com/M30W-M1X/omalink.git --enable && \
+~/.config/omarchy/plugins/omalink.panel/install.sh --no-plugin --no-restart-shell
 ```
 
-Then click the **OmaLink** icon in your Omarchy top bar and click **Install & Start OmaLink Bridge** — it automatically sets up `omalink-bridge.service` and shows your live pairing QR code right in the top bar!
+This adds the **OmaLink** top-bar plugin, verifies all runtime SHA-256 digests, sets up `omalink-bridge.service` with TLS 1.2+, and shows your live pairing QR code right in the top bar!
 
 ### Option 2 — Let Your Omarchy AI Agent Install It
 

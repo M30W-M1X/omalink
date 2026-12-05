@@ -244,6 +244,70 @@ class ContinuityService {
     } catch (_) {}
   }
 
+  Future<bool> authenticateBiometric({
+    String title = 'Confirm OmaLink Action',
+    String subtitle = 'Authenticate with fingerprint or device PIN',
+  }) async {
+    if (!Platform.isAndroid) return true;
+    try {
+      final ok = await _method.invokeMethod<bool>('authenticateBiometric', {
+        'title': title,
+        'subtitle': subtitle,
+      });
+      return ok ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<bool> startDesktopAudio({int sampleRate = 48000, int channels = 2}) async {
+    if (!Platform.isAndroid) return false;
+    try {
+      final ok = await _method.invokeMethod<bool>('startDesktopAudio', {
+        'sampleRate': sampleRate,
+        'channels': channels,
+      });
+      return ok ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<void> writeDesktopAudio(Uint8List bytes) async {
+    if (!Platform.isAndroid || bytes.isEmpty) return;
+    try {
+      await _method.invokeMethod<void>('writeDesktopAudio', {'bytes': bytes});
+    } catch (_) {}
+  }
+
+  Future<void> stopDesktopAudio() async {
+    if (!Platform.isAndroid) return;
+    try {
+      await _method.invokeMethod<void>('stopDesktopAudio');
+    } catch (_) {}
+  }
+
+  void Function(double dx, double dy)? _gyroHandler;
+
+  Future<bool> startGyroPointer(void Function(double dx, double dy) onDelta) async {
+    _gyroHandler = onDelta;
+    if (!Platform.isAndroid) return false;
+    try {
+      final ok = await _method.invokeMethod<bool>('startGyroPointer');
+      return ok ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<void> stopGyroPointer() async {
+    _gyroHandler = null;
+    if (!Platform.isAndroid) return;
+    try {
+      await _method.invokeMethod<void>('stopGyroPointer');
+    } catch (_) {}
+  }
+
   void startListening({
     required void Function(ContinuitySharePayload share) onShare,
     required void Function(ContinuityFileSharePayload fileShare) onFileShare,
@@ -288,6 +352,10 @@ class ContinuityService {
             onRelayedNotification(map);
           } else if (ev == 'ring_stopped') {
             onRingStopped?.call();
+          } else if (ev == 'gyro_delta') {
+            final dx = (map['dx'] as num?)?.toDouble() ?? 0.0;
+            final dy = (map['dy'] as num?)?.toDouble() ?? 0.0;
+            _gyroHandler?.call(dx, dy);
           }
         },
         onError: (_) {},

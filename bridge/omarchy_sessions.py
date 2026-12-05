@@ -470,16 +470,117 @@ def _save_dismissed(data: dict[str, int], config_dir: Path | None = None) -> Non
         pass
 
 
+def _discover_codex_sessions(limit: int = 6, codex_root: Path | None = None) -> list[dict[str, Any]]:
+    """Discover recent OpenAI Codex CLI sessions from ~/.codex/sessions."""
+    root = codex_root or (Path.home() / ".codex" / "sessions")
+    if not root.is_dir():
+        return []
+    candidates = sorted(
+        (p for p in root.rglob("*.jsonl") if p.is_file() and not p.is_symlink()),
+        key=lambda p: p.stat().st_mtime,
+        reverse=True,
+    )[:limit]
+    sessions: list[dict[str, Any]] = []
+    for path in candidates:
+        lines = _read_tail_lines(path, max_bytes=32768)
+        title = path.stem[:80]
+        workspace = ""
+        last_msg = ""
+        for ln in lines:
+            try:
+                obj = json.loads(ln)
+            except Exception:
+                continue
+            if not isinstance(obj, dict):
+                continue
+            if not workspace and isinstance(obj.get("cwd"), str):
+                workspace = obj["cwd"]
+            payload = obj.get("payload") if isinstance(obj.get("payload"), dict) else obj
+            if isinstance(payload.get("cwd"), str) and not workspace:
+                workspace = payload["cwd"]
+            text = str(payload.get("text") or payload.get("content") or payload.get("message") or "").strip()
+            if text:
+                last_msg = text[:220]
+                if title == path.stem[:80]:
+                    title = text.splitlines()[0][:72]
+        try:
+            mtime_iso = datetime.fromtimestamp(path.stat().st_mtime, tz=timezone.utc).isoformat()
+        except OSError:
+            mtime_iso = ""
+        sessions.append({
+            "id": path.stem,
+            "agent": "codex",
+            "title": title,
+            "workspace": workspace,
+            "state": "idle",
+            "is_open": False,
+            "step_count": len(lines),
+            "updated_at": mtime_iso,
+            "last_message": last_msg,
+            "pending_questions": [],
+            "window_address": "",
+        })
+    return sessions
+
+
+def _discover_opencode_sessions(limit: int = 6, opencode_root: Path | None = None) -> list[dict[str, Any]]:
+    """Discover recent OpenCode sessions from ~/.local/share/opencode/storage/session."""
+    root = opencode_root or (Path.home() / ".local" / "share" / "opencode" / "storage" / "session")
+    if not root.is_dir():
+        return []
+    candidates = sorted(
+        (p for p in root.rglob("*.json") if p.is_file() and not p.is_symlink()),
+        key=lambda p: p.stat().st_mtime,
+        reverse=True,
+    )[:limit]
+    sessions: list[dict[str, Any]] = []
+    for path in candidates:
+        try:
+            data = json.loads(path.read_text(encoding="utf-8", errors="replace"))
+        except Exception:
+            continue
+        if not isinstance(data, dict):
+            continue
+        sid = str(data.get("id") or path.stem).strip()
+        title = str(data.get("title") or sid).strip()[:72]
+        workspace = str(data.get("directory") or data.get("cwd") or "").strip()
+        try:
+            mtime_iso = datetime.fromtimestamp(path.stat().st_mtime, tz=timezone.utc).isoformat()
+        except OSError:
+            mtime_iso = ""
+        sessions.append({
+            "id": sid,
+            "agent": "opencode",
+            "title": title,
+            "workspace": workspace,
+            "state": "idle",
+            "is_open": False,
+            "step_count": 1,
+            "updated_at": mtime_iso,
+            "last_message": title,
+            "pending_questions": [],
+            "window_address": "",
+        })
+    return sessions
+
+
 def discover_sessions(
     limit: int = 20,
     agy_root: Path | None = None,
     claude_root: Path | None = None,
     config_dir: Path | None = None,
     include_dismissed: bool = False,
+    codex_root: Path | None = None,
+    opencode_root: Path | None = None,
 ) -> list[dict[str, Any]]:
     """Return sorted active & recent AI agent sessions across supported Omarchy agents."""
     sessions = _discover_agy_sessions(limit=limit + 15, agy_root=agy_root)
     sessions.extend(_discover_claude_sessions(limit=min(limit, 8), claude_root=claude_root))
+    isolated_test = agy_root is not None or claude_root is not None
+    if codex_root is not None or not isolated_test:
+        sessions.extend(_discover_codex_sessions(limit=min(limit, 6), codex_root=codex_root))
+    if opencode_root is not None or not isolated_test:
+        sessions.extend(_discover_opencode_sessions(limit=min(limit, 6), opencode_root=opencode_root))
 
     if not include_dismissed:
         dismissed = _load_dismissed(config_dir)
@@ -737,3 +838,157 @@ def close_session(
         "closed_window": closed_window,
         "message": msg,
     }
+
+
+def read_workspace_git_diff(workspace: str, max_diff_chars: int = 32000) -> dict[str, Any]:
+    """Return git branch, changed files with line stats, and bounded unified diff for a workspace."""
+    ws_raw = workspace.strip()
+    if not ws_raw:
+        return {"ok": False, "error": "Workspace path is required"}
+    ws = Path(ws_raw).expanduser().resolve()
+    if not ws.is_dir() or not shutil.which("git"):
+        return {"ok": False, "error": "Workspace is not an accessible git repository"}
+
+    def _git(*args: str, timeout: float = 3.0) -> tuple[int, str]:
+        try:
+            proc = subprocess.run(
+                ["git", "-C", str(ws), *args],
+                capture_output=True,
+                text=True,
+                timeout=timeout,
+                check=False,
+            )
+            return proc.returncode, proc.stdout
+        except Exception:
+            return 1, ""
+
+    rc_top, top_out = _git("rev-parse", "--show-toplevel")
+    if rc_top != 0 or not top_out.strip():
+        return {"ok": False, "error": "Not a git repository"}
+
+    _, branch_out = _git("rev-parse", "--abbrev-ref", "HEAD")
+    _, status_out = _git("status", "--short")
+    _, numstat_out = _git("diff", "--numstat")
+    _, diff_out = _git("diff", "--no-color")
+
+    stats_by_path: dict[str, tuple[int, int]] = {}
+    for ln in numstat_out.splitlines():
+        parts = ln.split("\t")
+        if len(parts) >= 3:
+            added = int(parts[0]) if parts[0].isdigit() else 0
+            removed = int(parts[1]) if parts[1].isdigit() else 0
+            stats_by_path[parts[2].strip()] = (added, removed)
+
+    files: list[dict[str, Any]] = []
+    for ln in status_out.splitlines():
+        if len(ln) < 4:
+            continue
+        code = ln[:2].strip() or "M"
+        fpath = ln[3:].strip()
+        added, removed = stats_by_path.get(fpath, (0, 0))
+        files.append({
+            "path": fpath,
+            "status": code,
+            "added": added,
+            "removed": removed,
+        })
+
+    truncated = len(diff_out) > max_diff_chars
+    return {
+        "ok": True,
+        "workspace": str(ws),
+        "branch": branch_out.strip() or "HEAD",
+        "files": files[:100],
+        "diff": diff_out[:max_diff_chars],
+        "truncated": truncated,
+    }
+
+
+def run_workspace_git_action(
+    workspace: str,
+    action: str,
+    *,
+    rel_path: str = "",
+    message: str = "",
+) -> dict[str, Any]:
+    """Run an allowlisted safe git action (`revert_file`, `stage_all`, `commit`) inside a workspace."""
+    ws = Path(workspace.strip()).expanduser().resolve()
+    if not ws.is_dir() or not shutil.which("git"):
+        return {"ok": False, "error": "Workspace is not an accessible git repository"}
+
+    act = action.strip().lower()
+    if act == "revert_file":
+        clean_rel = rel_path.strip()
+        if not clean_rel or clean_rel.startswith("-") or ".." in Path(clean_rel).parts:
+            return {"ok": False, "error": "Invalid relative file path"}
+        target = (ws / clean_rel).resolve()
+        try:
+            target.relative_to(ws)
+        except ValueError:
+            return {"ok": False, "error": "Path escapes workspace"}
+        proc = subprocess.run(
+            ["git", "-C", str(ws), "checkout", "--", clean_rel],
+            capture_output=True,
+            text=True,
+            timeout=5.0,
+            check=False,
+        )
+        return {
+            "ok": proc.returncode == 0,
+            "message": f"Reverted {clean_rel}" if proc.returncode == 0 else (proc.stderr.strip() or "Revert failed"),
+        }
+
+    if act == "stage_all":
+        proc = subprocess.run(
+            ["git", "-C", str(ws), "add", "-A"],
+            capture_output=True,
+            text=True,
+            timeout=5.0,
+            check=False,
+        )
+        return {
+            "ok": proc.returncode == 0,
+            "message": "Staged all changes" if proc.returncode == 0 else (proc.stderr.strip() or "Stage failed"),
+        }
+
+    if act == "commit":
+        msg = message.strip()[:200]
+        if not msg:
+            return {"ok": False, "error": "Commit message is required"}
+        subprocess.run(["git", "-C", str(ws), "add", "-A"], check=False, timeout=5.0)
+        proc = subprocess.run(
+            ["git", "-C", str(ws), "commit", "-m", msg],
+            capture_output=True,
+            text=True,
+            timeout=10.0,
+            check=False,
+        )
+        return {
+            "ok": proc.returncode == 0,
+            "message": f"Committed: {msg}" if proc.returncode == 0 else (proc.stderr.strip() or proc.stdout.strip() or "Commit failed"),
+        }
+
+    return {"ok": False, "error": f"Unsupported git action: {action}"}
+
+
+def create_isolated_worktree(workspace: str, label: str = "") -> dict[str, Any]:
+    """Create a clean isolated git worktree under `<repo>/.omalink-worktrees/` for parallel agent runs."""
+    ws = Path(workspace.strip()).expanduser().resolve()
+    if not ws.is_dir() or not shutil.which("git"):
+        return {"ok": False, "error": "Workspace is not an accessible git repository"}
+    slug_src = "".join(ch if ch.isalnum() else "-" for ch in label.lower()).strip("-")[:24] or "spell"
+    slug = f"{slug_src}-{int(time.time()) % 100000}"
+    wt_root = ws / ".omalink-worktrees"
+    wt_root.mkdir(parents=True, exist_ok=True)
+    wt_path = wt_root / slug
+    branch_name = f"omalink/{slug}"
+    proc = subprocess.run(
+        ["git", "-C", str(ws), "worktree", "add", "-b", branch_name, str(wt_path)],
+        capture_output=True,
+        text=True,
+        timeout=10.0,
+        check=False,
+    )
+    if proc.returncode != 0:
+        return {"ok": False, "error": proc.stderr.strip() or "Failed to create git worktree"}
+    return {"ok": True, "path": str(wt_path), "branch": branch_name}

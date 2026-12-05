@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 from datetime import datetime, timezone
 import json
 import os
@@ -14,12 +15,14 @@ import subprocess
 from typing import Any
 import uuid
 
+import omarchy_control
 import omarchy_desktop
 
 
 _MAX_HISTORY = 50
 _RECENT_NOTIFICATIONS: list[dict[str, Any]] = []
 _RECENT_HANDOFFS: list[dict[str, Any]] = []
+_PAUSED_MEDIA_BUS: str = ""
 _PHONE_DEVICE: dict[str, Any] = {
     "name": "",
     "battery": None,
@@ -29,6 +32,13 @@ _PHONE_DEVICE: dict[str, Any] = {
 }
 
 _URL_RE = re.compile(r"((?:https?://|spotify:)[^\s<>\"']+)", re.IGNORECASE)
+_OTP_CONTEXT_RE = re.compile(
+    r"\b(?:otp|code|verif(?:y|ication)|passcode|2fa|one[\s-]?time|security|login|sign[\s-]?in|pin|auth(?:enticat\w*)?)\b",
+    re.IGNORECASE,
+)
+_OTP_CODE_RE = re.compile(r"(?<![A-Za-z0-9@./-])(\d{3}-\d{3}|\d{4,8})(?![A-Za-z0-9@./-])")
+_PNG_HEADER = b"\x89PNG\r\n\x1a\n"
+_MAX_CLIP_IMAGE_BYTES = 5 * 1024 * 1024
 
 _PACKAGE_TO_APP = {
     "com.android.chrome": "browser",
@@ -185,6 +195,53 @@ def detect_available_apps() -> list[dict[str, Any]]:
     return results
 
 
+def extract_otp_code(text: str | None) -> str:
+    """Extract a 4-8 digit 2FA/OTP verification code when OTP context keywords are present."""
+    if not text:
+        return ""
+    cleaned = text.strip()
+    if not _OTP_CONTEXT_RE.search(cleaned):
+        return ""
+    for match in _OTP_CODE_RE.finditer(cleaned):
+        raw = match.group(1).replace("-", "")
+        if 4 <= len(raw) <= 8:
+            # Skip obvious 4-digit calendar years unless explicitly 6+ digits
+            if len(raw) == 4 and 1990 <= int(raw) <= 2099:
+                continue
+            return raw
+    return ""
+
+
+def handle_call_media_pause_sync(call_state: str, auto_pause: bool = True) -> dict[str, Any]:
+    """Pause active MPRIS desktop media when a phone call begins and resume when it ends."""
+    global _PAUSED_MEDIA_BUS
+    state = (call_state or "").strip().lower()
+    if not auto_pause:
+        return {"ok": True, "action": "disabled"}
+
+    if state in {"ringing", "offhook", "incoming", "active"}:
+        try:
+            primary, _ = omarchy_control._read_media_players()
+        except Exception:
+            primary = {}
+        bus = str(primary.get("bus_name", "")).strip() if isinstance(primary, dict) else ""
+        status = str(primary.get("status", "")).strip().lower() if isinstance(primary, dict) else ""
+        if bus and status == "playing":
+            ok, msg = omarchy_control._dispatch_media_action("media.pause", {"bus_name": bus})
+            if ok:
+                _PAUSED_MEDIA_BUS = bus
+            return {"ok": ok, "action": "paused", "bus_name": bus, "message": msg}
+        return {"ok": True, "action": "noop"}
+
+    if state in {"idle", "ended", "disconnected"} and _PAUSED_MEDIA_BUS:
+        bus = _PAUSED_MEDIA_BUS
+        _PAUSED_MEDIA_BUS = ""
+        ok, msg = omarchy_control._dispatch_media_action("media.play", {"bus_name": bus})
+        return {"ok": ok, "action": "resumed", "bus_name": bus, "message": msg}
+
+    return {"ok": True, "action": "noop"}
+
+
 def send_desktop_notification_sync(
     *,
     title: str,
@@ -196,6 +253,8 @@ def send_desktop_notification_sync(
     caller: str = "",
     can_reply: bool = False,
     reply_id: str = "",
+    call_state: str = "",
+    auto_pause_media: bool = True,
 ) -> dict[str, Any]:
     """Display a notification or incoming call popup on the Omarchy desktop via notify-send."""
     env = resolve_session_env()
@@ -258,6 +317,12 @@ def send_desktop_notification_sync(
         except (subprocess.SubprocessError, OSError):
             notified = False
 
+    otp_code = extract_otp_code(f"{display_title} {display_body}")
+    media_pause_result: dict[str, Any] = {}
+    if norm_cat == "call":
+        effective_call_state = call_state.strip().lower() or "ringing"
+        media_pause_result = handle_call_media_pause_sync(effective_call_state, auto_pause=auto_pause_media)
+
     entry = {
         "id": uuid.uuid4().hex[:10],
         "ts": _utc_now(),
@@ -270,6 +335,8 @@ def send_desktop_notification_sync(
         "notified": notified,
         "can_reply": bool(can_reply and reply_id.strip()),
         "reply_id": reply_id.strip(),
+        "otp_code": otp_code,
+        "media_action": media_pause_result.get("action", ""),
     }
     _RECENT_NOTIFICATIONS.insert(0, entry)
     del _RECENT_NOTIFICATIONS[_MAX_HISTORY:]
@@ -344,6 +411,27 @@ def latest_replyable_notification() -> dict[str, Any] | None:
     for item in _RECENT_NOTIFICATIONS:
         if item.get("can_reply") and item.get("reply_id"):
             return dict(item)
+    return None
+
+
+def latest_otp_notification(max_age_sec: int = 300) -> dict[str, Any] | None:
+    now = datetime.now(timezone.utc)
+    for item in _RECENT_NOTIFICATIONS:
+        code = str(item.get("otp_code", "")).strip()
+        if not code:
+            continue
+        try:
+            ts = datetime.fromisoformat(str(item.get("ts", "")))
+            if (now - ts).total_seconds() > max_age_sec:
+                continue
+        except Exception:
+            pass
+        return {
+            "code": code,
+            "title": str(item.get("title", "")),
+            "app_name": str(item.get("app_name", "Phone")),
+            "ts": str(item.get("ts", "")),
+        }
     return None
 
 
@@ -443,6 +531,69 @@ def get_clipboard_sync(max_chars: int = 16000) -> dict[str, Any]:
         return {"ok": True, "text": text, "empty": len(text) == 0, "truncated": truncated}
     except (subprocess.SubprocessError, OSError) as exc:
         return {"ok": False, "text": "", "error": str(exc)}
+
+
+def get_clipboard_image_sync(max_bytes: int = _MAX_CLIP_IMAGE_BYTES) -> dict[str, Any]:
+    """Read current PNG image from the Wayland desktop clipboard via `wl-paste --type image/png`."""
+    env = resolve_session_env()
+    wl_paste = shutil.which("wl-paste", path=env.get("PATH"))
+    if not wl_paste:
+        return {"ok": False, "error": "wl-paste not found"}
+    try:
+        res = subprocess.run(
+            [wl_paste, "--type", "image/png"],
+            capture_output=True,
+            timeout=3.0,
+            env=env,
+        )
+        if res.returncode != 0 or not res.stdout:
+            return {"ok": True, "empty": True, "mime": "image/png", "data_base64": ""}
+        if len(res.stdout) > max_bytes:
+            return {"ok": False, "error": f"Clipboard image exceeds {max_bytes // (1024 * 1024)} MB limit"}
+        if not res.stdout.startswith(_PNG_HEADER):
+            return {"ok": False, "error": "Clipboard payload is not a valid PNG image"}
+        return {
+            "ok": True,
+            "empty": False,
+            "mime": "image/png",
+            "size": len(res.stdout),
+            "data_base64": base64.b64encode(res.stdout).decode("ascii"),
+        }
+    except (subprocess.SubprocessError, OSError) as exc:
+        return {"ok": False, "error": str(exc)}
+
+
+def set_clipboard_image_sync(png_bytes: bytes, notify: bool = False) -> dict[str, Any]:
+    """Write a PNG image to the Wayland desktop clipboard via `wl-copy --type image/png`."""
+    if not png_bytes or not png_bytes.startswith(_PNG_HEADER):
+        return {"ok": False, "error": "Invalid PNG image data"}
+    if len(png_bytes) > _MAX_CLIP_IMAGE_BYTES:
+        return {"ok": False, "error": f"Image exceeds {_MAX_CLIP_IMAGE_BYTES // (1024 * 1024)} MB limit"}
+    env = resolve_session_env()
+    wl_copy = shutil.which("wl-copy", path=env.get("PATH"))
+    if not wl_copy:
+        return {"ok": False, "error": "wl-copy is not installed on this host."}
+    try:
+        proc = subprocess.Popen(
+            [wl_copy, "--type", "image/png"],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            env=env,
+            close_fds=True,
+        )
+        proc.communicate(png_bytes, timeout=3.0)
+        ok = proc.returncode == 0
+        if ok and notify:
+            send_desktop_notification_sync(
+                title="Image Clipboard from Phone",
+                body=f"Copied {len(png_bytes) // 1024} KB PNG image to clipboard",
+                app_name="Continuity",
+                category="continuity",
+            )
+        return {"ok": ok, "size": len(png_bytes), "mime": "image/png"}
+    except (subprocess.SubprocessError, OSError) as exc:
+        return {"ok": False, "error": str(exc)}
 
 
 def _launch_app_or_url(
@@ -562,6 +713,18 @@ async def get_clipboard() -> dict[str, Any]:
     return await asyncio.to_thread(get_clipboard_sync)
 
 
+async def get_clipboard_image() -> dict[str, Any]:
+    return await asyncio.to_thread(get_clipboard_image_sync)
+
+
+async def set_clipboard_image(png_bytes: bytes, notify: bool = False) -> dict[str, Any]:
+    return await asyncio.to_thread(set_clipboard_image_sync, png_bytes, notify)
+
+
+async def handle_call_media_pause(call_state: str, auto_pause: bool = True) -> dict[str, Any]:
+    return await asyncio.to_thread(handle_call_media_pause_sync, call_state, auto_pause)
+
+
 async def handoff_to_desktop(**kwargs: Any) -> dict[str, Any]:
     return await asyncio.to_thread(handoff_to_desktop_sync, **kwargs)
 
@@ -578,6 +741,7 @@ async def read_continuity_state() -> dict[str, Any]:
         "apps": apps,
         "phone": get_phone_device_state(),
         "replyable_notification": latest_replyable_notification(),
+        "otp_notification": latest_otp_notification(),
         "recent_notifications": list(_RECENT_NOTIFICATIONS[:20]),
         "recent_handoffs": list(_RECENT_HANDOFFS[:20]),
     }

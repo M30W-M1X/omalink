@@ -572,6 +572,155 @@ class SecurityState {
   }
 }
 
+class GpuInfo {
+  const GpuInfo({
+    this.available = false,
+    this.vendor = '',
+    this.name = '',
+    this.utilizationPercent = 0.0,
+    this.vramUsedMb = 0,
+    this.vramTotalMb = 0,
+    this.tempC = 0,
+  });
+
+  final bool available;
+  final String vendor;
+  final String name;
+  final double utilizationPercent;
+  final int vramUsedMb;
+  final int vramTotalMb;
+  final int tempC;
+
+  factory GpuInfo.fromJson(Map<String, dynamic> json) {
+    return GpuInfo(
+      available: json['available'] == true,
+      vendor: json['vendor']?.toString() ?? '',
+      name: json['name']?.toString() ?? '',
+      utilizationPercent: (json['utilization_percent'] as num?)?.toDouble() ?? 0.0,
+      vramUsedMb: (json['vram_used_mb'] as num?)?.toInt() ?? 0,
+      vramTotalMb: (json['vram_total_mb'] as num?)?.toInt() ?? 0,
+      tempC: (json['temp_c'] as num?)?.toInt() ?? 0,
+    );
+  }
+}
+
+class OllamaModelInfo {
+  const OllamaModelInfo({
+    required this.name,
+    this.sizeMb = 0,
+    this.sizeVramMb = 0,
+  });
+
+  final String name;
+  final int sizeMb;
+  final int sizeVramMb;
+
+  factory OllamaModelInfo.fromJson(Map<String, dynamic> json) {
+    return OllamaModelInfo(
+      name: json['name']?.toString() ?? '',
+      sizeMb: (json['size_mb'] as num?)?.toInt() ?? 0,
+      sizeVramMb: (json['size_vram_mb'] as num?)?.toInt() ?? 0,
+    );
+  }
+}
+
+class OllamaState {
+  const OllamaState({
+    this.available = false,
+    this.models = const [],
+  });
+
+  final bool available;
+  final List<OllamaModelInfo> models;
+
+  factory OllamaState.fromJson(Map<String, dynamic> json) {
+    final raw = json['models'] as List<dynamic>? ?? const [];
+    return OllamaState(
+      available: json['available'] == true,
+      models: raw
+          .whereType<Map<String, dynamic>>()
+          .map(OllamaModelInfo.fromJson)
+          .toList(),
+    );
+  }
+}
+
+class DevPortInfo {
+  const DevPortInfo({
+    required this.port,
+    required this.address,
+    required this.process,
+    this.lanExposed = false,
+  });
+
+  final int port;
+  final String address;
+  final String process;
+  final bool lanExposed;
+
+  factory DevPortInfo.fromJson(Map<String, dynamic> json) {
+    return DevPortInfo(
+      port: (json['port'] as num?)?.toInt() ?? 0,
+      address: json['address']?.toString() ?? '',
+      process: json['process']?.toString() ?? 'server',
+      lanExposed: json['lan_exposed'] == true,
+    );
+  }
+}
+
+class GitDiffFile {
+  const GitDiffFile({
+    required this.path,
+    required this.status,
+    this.added = 0,
+    this.removed = 0,
+  });
+
+  final String path;
+  final String status;
+  final int added;
+  final int removed;
+
+  factory GitDiffFile.fromJson(Map<String, dynamic> json) {
+    return GitDiffFile(
+      path: json['path']?.toString() ?? '',
+      status: json['status']?.toString() ?? 'M',
+      added: (json['added'] as num?)?.toInt() ?? 0,
+      removed: (json['removed'] as num?)?.toInt() ?? 0,
+    );
+  }
+}
+
+class WorkspaceDiff {
+  const WorkspaceDiff({
+    required this.workspace,
+    required this.branch,
+    required this.files,
+    required this.diff,
+    this.truncated = false,
+  });
+
+  final String workspace;
+  final String branch;
+  final List<GitDiffFile> files;
+  final String diff;
+  final bool truncated;
+
+  factory WorkspaceDiff.fromJson(Map<String, dynamic> json) {
+    final rawFiles = json['files'] as List<dynamic>? ?? const [];
+    return WorkspaceDiff(
+      workspace: json['workspace']?.toString() ?? '',
+      branch: json['branch']?.toString() ?? 'HEAD',
+      files: rawFiles
+          .whereType<Map<String, dynamic>>()
+          .map(GitDiffFile.fromJson)
+          .toList(),
+      diff: json['diff']?.toString() ?? '',
+      truncated: json['truncated'] == true,
+    );
+  }
+}
+
 class SystemState {
   const SystemState({
     required this.hostname,
@@ -580,6 +729,8 @@ class SystemState {
     required this.cpuPercent,
     required this.loadAvg,
     required this.memory,
+    this.gpu = const GpuInfo(),
+    this.ollama = const OllamaState(),
     required this.battery,
     required this.audio,
     required this.brightness,
@@ -598,6 +749,8 @@ class SystemState {
   final double cpuPercent;
   final String loadAvg;
   final MemoryInfo memory;
+  final GpuInfo gpu;
+  final OllamaState ollama;
   final BatteryInfo battery;
   final AudioState audio;
   final BrightnessInfo brightness;
@@ -617,6 +770,8 @@ class SystemState {
       cpuPercent: (json['cpu_percent'] as num?)?.toDouble() ?? 0.0,
       loadAvg: json['load_avg']?.toString() ?? '0.00',
       memory: MemoryInfo.fromJson(json['memory'] as Map<String, dynamic>? ?? const {}),
+      gpu: GpuInfo.fromJson(json['gpu'] as Map<String, dynamic>? ?? const {}),
+      ollama: OllamaState.fromJson(json['ollama'] as Map<String, dynamic>? ?? const {}),
       battery: BatteryInfo.fromJson(json['battery'] as Map<String, dynamic>? ?? const {}),
       audio: AudioState.fromJson(json['audio'] as Map<String, dynamic>? ?? const {}),
       brightness: BrightnessInfo.fromJson(json['brightness'] as Map<String, dynamic>? ?? const {}),

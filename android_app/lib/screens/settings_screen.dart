@@ -265,6 +265,65 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       ),
                     ),
                   ],
+                  const SizedBox(height: 10),
+                  Row(
+                    children: [
+                      Text(
+                        'SAVED HOSTS',
+                        style: TextStyle(
+                          color: WizardColors.textMuted,
+                          fontSize: 11,
+                          fontWeight: FontWeight.w700,
+                          letterSpacing: 1.0,
+                        ),
+                      ),
+                      const Spacer(),
+                      TextButton.icon(
+                        onPressed: () async {
+                          await widget.client.saveCurrentHostProfile(
+                            widget.client.systemState.hostname,
+                          );
+                          if (!context.mounted) return;
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            const SnackBar(content: Text('Saved current host profile')),
+                          );
+                        },
+                        icon: const Icon(Icons.bookmark_add_outlined, size: 16),
+                        label: const Text('Save Host'),
+                      ),
+                    ],
+                  ),
+                  if (widget.client.settings.savedHosts.isNotEmpty)
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 6,
+                      children: widget.client.settings.savedHosts.map((hp) {
+                        final isCurrent = hp.host == widget.client.settings.host &&
+                            hp.port == widget.client.settings.port;
+                        return InputChip(
+                          selected: isCurrent,
+                          avatar: Icon(
+                            Icons.dns_rounded,
+                            size: 16,
+                            color: isCurrent ? WizardColors.emeraldSage : WizardColors.cyanArcane,
+                          ),
+                          label: Text('${hp.name} (${hp.host})'),
+                          onPressed: () async {
+                            await widget.client.switchToHostProfile(hp);
+                            if (!mounted) return;
+                            setState(() {
+                              _hostController.text = hp.host;
+                              _portController.text = hp.port.toString();
+                              _tokenController.text = hp.token;
+                              _useTls = hp.useTls;
+                              _fpController.text = hp.tlsFingerprint;
+                              _demoMode = false;
+                            });
+                          },
+                          onDeleted: () => widget.client.removeHostProfile(hp),
+                        );
+                      }).toList(),
+                    ),
                   const SizedBox(height: 6),
                   Text(
                     'Tip: Open the Wizard icon in your Omarchy top bar → QR, and scan with your phone camera for 1-tap pairing.',

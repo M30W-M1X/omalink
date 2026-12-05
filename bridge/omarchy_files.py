@@ -309,6 +309,69 @@ async def trash_entry(raw_path: str) -> dict[str, Any]:
     return await asyncio.to_thread(trash_entry_sync, raw_path)
 
 
+_SEARCH_SKIP_DIRS = {
+    ".git",
+    "node_modules",
+    "build",
+    ".dart_tool",
+    "__pycache__",
+    ".venv",
+    "venv",
+    "target",
+    "dist",
+    ".gradle",
+}
+
+
+def search_files_sync(raw_root: str | None, query: str, limit: int = 25) -> dict[str, Any]:
+    """Bounded fuzzy file search under `raw_root` for `@file` mentions."""
+    root = _resolve_existing_path(raw_root, fallback_home=True)
+    if root.is_file():
+        root = root.parent
+    if not root.is_dir():
+        return {"ok": False, "root": str(root), "matches": [], "error": "Root directory not found"}
+
+    needle = query.strip().lower()
+    cap = max(1, min(int(limit or 25), 50))
+    matches: list[dict[str, Any]] = []
+    scanned = 0
+    max_scan = 4000
+
+    for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+        rel_dir = Path(dirpath).relative_to(root)
+        depth = len(rel_dir.parts)
+        dirnames[:] = [
+            d for d in sorted(dirnames)
+            if d not in _SEARCH_SKIP_DIRS and not d.startswith(".") and depth < 5
+        ]
+        for fname in sorted(filenames):
+            scanned += 1
+            if scanned > max_scan:
+                break
+            if fname.startswith("."):
+                continue
+            full = Path(dirpath) / fname
+            if full.is_symlink():
+                continue
+            rel_str = str(full.relative_to(root))
+            if not needle or needle in rel_str.lower():
+                matches.append({
+                    "name": fname,
+                    "rel_path": rel_str,
+                    "path": str(full),
+                })
+                if len(matches) >= cap:
+                    break
+        if len(matches) >= cap or scanned > max_scan:
+            break
+
+    return {"ok": True, "root": str(root), "query": query, "matches": matches}
+
+
+async def search_files(raw_root: str | None, query: str, limit: int = 25) -> dict[str, Any]:
+    return await asyncio.to_thread(search_files_sync, raw_root, query, limit)
+
+
 async def save_uploaded_file(
     filename: str,
     data: bytes,

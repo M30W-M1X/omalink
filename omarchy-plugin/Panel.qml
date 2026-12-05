@@ -33,6 +33,7 @@ Panel {
   property int phoneBattery: -1
   property bool phoneCharging: false
   property var replyable: null
+  property var otpNotification: null
   property var recentTasks: []
   property string flashText: ""
   property bool powerBusy: false
@@ -90,6 +91,7 @@ Panel {
       phoneBattery = (parsed.phoneBattery !== null && parsed.phoneBattery !== undefined) ? Number(parsed.phoneBattery) : -1
       phoneCharging = parsed.phoneCharging === true
       replyable = parsed.replyable || null
+      otpNotification = parsed.otpNotification || null
       recentTasks = Array.isArray(parsed.recentTasks) ? parsed.recentTasks : []
       if (parsed.error) showFlash(String(parsed.error))
     } catch (e) {}
@@ -122,6 +124,18 @@ Panel {
   function copyToken() {
     if (helperPath === "" || copyProc.running) return
     copyProc.command = ["python3", helperPath, "--port", String(bridgePort), "--copy-token"]
+    copyProc.running = true
+  }
+
+  function copyOtp() {
+    if (helperPath === "" || copyProc.running) return
+    copyProc.command = ["python3", helperPath, "--port", String(bridgePort), "--copy-otp"]
+    copyProc.running = true
+  }
+
+  function copyInstallCmd() {
+    if (helperPath === "" || copyProc.running) return
+    copyProc.command = ["python3", helperPath, "--port", String(bridgePort), "--copy-install-cmd"]
     copyProc.running = true
   }
 
@@ -202,6 +216,8 @@ Panel {
           var res = JSON.parse(text)
           if (res.copied === "url") root.showFlash("Copied Pair URL to clipboard")
           else if (res.copied === "token") root.showFlash("Copied Pairing Token to clipboard")
+          else if (res.copied === "otp") root.showFlash("Copied 2FA code to clipboard")
+          else if (res.copied === "install_cmd") root.showFlash("Copied verified install command")
           else if (res.action === "ring") root.showFlash(res.ok ? "Ringing connected phone..." : "No phone connected")
           else if (res.action === "send_clip") root.showFlash(res.ok ? "Sent desktop clipboard to phone" : "Clipboard empty or no phone connected")
         } catch (e) {}
@@ -589,6 +605,17 @@ Panel {
                 }
               }
 
+              // 1-tap 2FA / OTP verification code copy button
+              Button {
+                visible: root.otpNotification !== null && root.otpNotification !== undefined && String(root.otpNotification.code || "") !== ""
+                width: parent.width
+                text: "Copy 2FA Code: " + (root.otpNotification ? String(root.otpNotification.code || "") : "")
+                foreground: Commons.Color.accent
+                fontFamily: root.fontFamily
+                bordered: true
+                onClicked: root.copyOtp()
+              }
+
               // Styled notification & quick-reply chat bubble inside the device card
               Rectangle {
                 visible: root.replyable !== null && root.replyable !== undefined
@@ -759,6 +786,16 @@ Panel {
             font.pixelSize: Style.font.caption
             wrapMode: Text.WordWrap
             width: parent.width
+          }
+
+          Button {
+            visible: !root.bridgeActive && !root.bridgeVerified
+            text: "Copy Verified Install Command"
+            foreground: root.foreground
+            fontFamily: root.fontFamily
+            bordered: true
+            width: parent.width
+            onClicked: root.copyInstallCmd()
           }
 
           Row {

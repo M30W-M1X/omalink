@@ -131,6 +131,47 @@ class _ContinuityScreenState extends State<ContinuityScreen>
                 ),
                 const SizedBox(height: 12),
               ],
+              if (client.incomingFileOffer != null) ...[
+                Card(
+                  color: WizardColors.cyanArcane.withValues(alpha: 0.14),
+                  child: ListTile(
+                    leading: Icon(Icons.file_download_rounded, color: WizardColors.cyanArcane),
+                    title: Text(
+                      'Desktop sent: ${client.incomingFileOffer!['name']}',
+                      style: TextStyle(color: WizardColors.textPrimary, fontWeight: FontWeight.w700),
+                    ),
+                    subtitle: Text(
+                      '${((client.incomingFileOffer!['size'] as num? ?? 0) / 1024).ceil()} KB',
+                      style: TextStyle(color: WizardColors.textMuted, fontSize: 12),
+                    ),
+                    trailing: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        IconButton(
+                          tooltip: 'Dismiss',
+                          onPressed: client.dismissIncomingFileOffer,
+                          icon: Icon(Icons.close_rounded, color: WizardColors.textMuted),
+                        ),
+                        FilledButton(
+                          onPressed: () async {
+                            final saved = await client.acceptIncomingFileOffer();
+                            if (!context.mounted) return;
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              SnackBar(
+                                content: Text(
+                                  saved != null ? 'Saved to $saved' : 'File download failed',
+                                ),
+                              ),
+                            );
+                          },
+                          child: const Text('Save'),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 12),
+              ],
               if (banner != null && banner.isNotEmpty) ...[
                 Container(
                   padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),

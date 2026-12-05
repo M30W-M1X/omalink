@@ -609,11 +609,27 @@ class BridgeClient extends ChangeNotifier {
     notifyListeners();
 
     try {
-      final uri = Uri.parse(_settings.wsUrl);
-      _ws = await WebSocket.connect(
-        uri.toString(),
-        headers: {'Authorization': 'Bearer ${_settings.token}'},
-      ).timeout(const Duration(seconds: 6));
+      Future<WebSocket> openWs(String wsUrl) {
+        return WebSocket.connect(
+          wsUrl,
+          headers: {'Authorization': 'Bearer ${_settings.token}'},
+        ).timeout(const Duration(seconds: 6));
+      }
+
+      try {
+        _ws = await openWs(_settings.wsUrl);
+        _usingTailscaleFailover = false;
+      } catch (lanErr) {
+        final tsHost = _settings.tailscaleHost.trim();
+        if (tsHost.isNotEmpty && tsHost != _settings.host.trim()) {
+          final tsWsUrl = '${_settings.wsScheme}://$tsHost:${_settings.port}/ws';
+          _ws = await openWs(tsWsUrl);
+          _settings = _settings.copyWith(host: tsHost);
+          _usingTailscaleFailover = true;
+        } else {
+          rethrow;
+        }
+      }
       _ws!.pingInterval = _isAppForeground
           ? const Duration(seconds: 45)
           : const Duration(seconds: 120);
@@ -803,6 +819,21 @@ class BridgeClient extends ChangeNotifier {
             }
           });
           break;
+        case 'continuity.file_offer':
+          final fPath = data['path']?.toString() ?? '';
+          final fName = data['name']?.toString() ?? '';
+          final fSize = (data['size'] as num?)?.toInt() ?? 0;
+          if (fPath.isNotEmpty && fName.isNotEmpty) {
+            _incomingFileOffer = {
+              'path': fPath,
+              'name': fName,
+              'size': fSize,
+            };
+            _continuityBanner = 'Desktop sent file: $fName';
+            _recordContinuityActivity('file', 'File Offered', fName);
+            notifyListeners();
+          }
+          break;
         case 'sessions.updated':
           final rawSessions = data['sessions'] as List<dynamic>?;
           if (rawSessions != null) {
@@ -940,6 +971,7 @@ class BridgeClient extends ChangeNotifier {
   Future<void> castSpell(
     String prompt, {
     String? conversationId,
+    bool worktree = false,
   }) async {
     final cleanPrompt = prompt.trim();
     if (cleanPrompt.isEmpty) return;
@@ -958,6 +990,7 @@ class BridgeClient extends ChangeNotifier {
             body: jsonEncode({
               'prompt': cleanPrompt,
               'agent': _selectedAgent,
+              if (worktree) 'worktree': true,
               'mode': _selectedMode,
               'effort': _selectedEffort,
               'cwd': _selectedWorkspace,
@@ -2324,6 +2357,245 @@ class BridgeClient extends ChangeNotifier {
     }
   }
 
+  bool _usingTailscaleFailover = false;
+  bool get usingTailscaleFailover => _usingTailscaleFailover;
+
+  Map<String, dynamic>? _incomingFileOffer;
+  Map<String, dynamic>? get incomingFileOffer => _incomingFileOffer;
+
+  WebSocket? _audioWs;
+  StreamSubscription<dynamic>? _audioWsSub;
+  bool _audioStreaming = false;
+  bool get audioStreaming => _audioStreaming;
+
+  void dismissIncomingFileOffer() {
+    _incomingFileOffer = null;
+    notifyListeners();
+  }
+
+  Future<String?> acceptIncomingFileOffer() async {
+    final offer = _incomingFileOffer;
+    if (offer == null) return null;
+    final path = offer['path']?.toString() ?? '';
+    final name = offer['name']?.toString() ?? 'file.bin';
+    _incomingFileOffer = null;
+    notifyListeners();
+    if (path.isEmpty) return null;
+    return downloadFileToPhone(path, name);
+  }
+
+  Future<bool> toggleDesktopAudioStream() async {
+    if (_audioStreaming) {
+      await stopDesktopAudioStream();
+      return false;
+    }
+    if (_settings.demoMode) {
+      _audioStreaming = true;
+      notifyListeners();
+      return true;
+    }
+    try {
+      final started = await ContinuityService.instance.startDesktopAudio(
+        sampleRate: 48000,
+        channels: 2,
+      );
+      if (!started) return false;
+      final ws = await WebSocket.connect(
+        _settings.audioWsUrl,
+        headers: {'Authorization': 'Bearer ${_settings.token}'},
+      ).timeout(const Duration(seconds: 6));
+      _audioWs = ws;
+      _audioStreaming = true;
+      notifyListeners();
+      _audioWsSub = ws.listen(
+        (dynamic frame) {
+          if (frame is List<int>) {
+            unawaited(
+              ContinuityService.instance.writeDesktopAudio(Uint8List.fromList(frame)),
+            );
+          }
+        },
+        onDone: () => unawaited(stopDesktopAudioStream()),
+        onError: (_) => unawaited(stopDesktopAudioStream()),
+        cancelOnError: true,
+      );
+      return true;
+    } catch (_) {
+      await stopDesktopAudioStream();
+      return false;
+    }
+  }
+
+  Future<void> stopDesktopAudioStream() async {
+    await _audioWsSub?.cancel();
+    _audioWsSub = null;
+    try {
+      _audioWs?.add(jsonEncode({'type': 'stop'}));
+      await _audioWs?.close();
+    } catch (_) {}
+    _audioWs = null;
+    await ContinuityService.instance.stopDesktopAudio();
+    if (_audioStreaming) {
+      _audioStreaming = false;
+      notifyListeners();
+    }
+  }
+
+  Future<bool> authenticateAndUnlockDesktop() async {
+    final authed = await ContinuityService.instance.authenticateBiometric(
+      title: 'Unlock Omarchy Desktop',
+      subtitle: 'Authenticate to unlock ${_systemState.hostname}',
+    );
+    if (!authed) return false;
+    return sendControlAction('system.unlock');
+  }
+
+  Future<WorkspaceDiff?> fetchWorkspaceDiff(String workspace) async {
+    if (workspace.trim().isEmpty) return null;
+    if (_settings.demoMode) {
+      return const WorkspaceDiff(
+        workspace: '~/Projects/omalink',
+        branch: 'feat/arcane-deck',
+        files: [
+          GitDiffFile(path: 'bridge/omarchy_audio.py', status: 'A', added: 68, removed: 0),
+          GitDiffFile(path: 'omarchy-plugin/Panel.qml', status: 'M', added: 24, removed: 4),
+        ],
+        diff: '@@ -1,4 +1,6 @@\n+Stream desktop PipeWire audio to phone headphones\n+Auto-pause media on incoming call\n',
+      );
+    }
+    try {
+      final uri = Uri.parse('${_settings.httpBaseUrl}/api/sessions/diff')
+          .replace(queryParameters: {'workspace': workspace});
+      final resp = await http.get(uri, headers: _headers).timeout(const Duration(seconds: 6));
+      if (resp.statusCode == 200) {
+        final decoded = jsonDecode(resp.body) as Map<String, dynamic>;
+        if (decoded['ok'] == true) {
+          return WorkspaceDiff.fromJson(decoded);
+        }
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  Future<String?> runGitAction(
+    String workspace,
+    String action, {
+    String relPath = '',
+    String message = '',
+  }) async {
+    if (_settings.demoMode) return null;
+    try {
+      final resp = await http
+          .post(
+            Uri.parse('${_settings.httpBaseUrl}/api/sessions/git-action'),
+            headers: _headers,
+            body: jsonEncode({
+              'workspace': workspace,
+              'action': action,
+              if (relPath.isNotEmpty) 'path': relPath,
+              if (message.isNotEmpty) 'message': message,
+            }),
+          )
+          .timeout(const Duration(seconds: 10));
+      final decoded = jsonDecode(resp.body) as Map<String, dynamic>;
+      if (resp.statusCode >= 200 && resp.statusCode < 300 && decoded['ok'] == true) {
+        return null;
+      }
+      return decoded['error']?.toString() ?? decoded['message']?.toString() ?? 'Git action failed';
+    } catch (e) {
+      return 'Failed to reach bridge: $e';
+    }
+  }
+
+  Future<List<DevPortInfo>> fetchDevPorts() async {
+    if (_settings.demoMode) {
+      return const [
+        DevPortInfo(port: 5173, address: '0.0.0.0', process: 'vite', lanExposed: true),
+        DevPortInfo(port: 3000, address: '127.0.0.1', process: 'node', lanExposed: false),
+      ];
+    }
+    try {
+      final resp = await http
+          .get(Uri.parse('${_settings.httpBaseUrl}/api/system/ports'), headers: _headers)
+          .timeout(const Duration(seconds: 5));
+      if (resp.statusCode == 200) {
+        final decoded = jsonDecode(resp.body) as Map<String, dynamic>;
+        final raw = decoded['ports'] as List<dynamic>? ?? const [];
+        return raw
+            .whereType<Map<String, dynamic>>()
+            .map(DevPortInfo.fromJson)
+            .toList();
+      }
+    } catch (_) {}
+    return const [];
+  }
+
+  Future<List<Map<String, dynamic>>> searchWorkspaceFiles(String query, {String? root}) async {
+    if (_settings.demoMode) {
+      return const [
+        {'name': 'Panel.qml', 'rel_path': 'omarchy-plugin/Panel.qml'},
+        {'name': 'status.py', 'rel_path': 'omarchy-plugin/status.py'},
+      ];
+    }
+    try {
+      final uri = Uri.parse('${_settings.httpBaseUrl}/api/files/search').replace(
+        queryParameters: {
+          'q': query,
+          if (root != null && root.isNotEmpty) 'root': root,
+          'limit': '15',
+        },
+      );
+      final resp = await http.get(uri, headers: _headers).timeout(const Duration(seconds: 4));
+      if (resp.statusCode == 200) {
+        final decoded = jsonDecode(resp.body) as Map<String, dynamic>;
+        final raw = decoded['matches'] as List<dynamic>? ?? const [];
+        return raw.whereType<Map<String, dynamic>>().toList();
+      }
+    } catch (_) {}
+    return const [];
+  }
+
+  Future<void> saveCurrentHostProfile(String label) async {
+    final cleanName = label.trim().isNotEmpty ? label.trim() : _systemState.hostname;
+    final profile = HostProfile(
+      name: cleanName,
+      host: _settings.host,
+      port: _settings.port,
+      token: _settings.token,
+      useTls: _settings.useTls,
+      tlsFingerprint: _settings.tlsFingerprint,
+      tailscaleHost: _settings.tailscaleHost,
+    );
+    final updated = List<HostProfile>.from(_settings.savedHosts)
+      ..removeWhere((h) => h.host == profile.host && h.port == profile.port)
+      ..insert(0, profile);
+    _settings = _settings.copyWith(savedHosts: updated.take(8).toList());
+    await _settingsStore.save(_settings);
+    notifyListeners();
+  }
+
+  Future<void> switchToHostProfile(HostProfile profile) async {
+    final next = _settings.copyWith(
+      host: profile.host,
+      port: profile.port,
+      token: profile.token,
+      useTls: profile.useTls,
+      tlsFingerprint: profile.tlsFingerprint,
+      tailscaleHost: profile.tailscaleHost,
+      demoMode: false,
+    );
+    await updateSettings(next);
+  }
+
+  Future<void> removeHostProfile(HostProfile profile) async {
+    final updated = _settings.savedHosts
+        .where((h) => !(h.host == profile.host && h.port == profile.port))
+        .toList();
+    _settings = _settings.copyWith(savedHosts: updated);
+    await _settingsStore.save(_settings);
+    notifyListeners();
+  }
+
   @override
   void dispose() {
     if (_disposed) return;
@@ -2333,6 +2605,7 @@ class BridgeClient extends ChangeNotifier {
     _demoTimer?.cancel();
     _batteryTimer?.cancel();
     _vitalsTimer?.cancel();
+    unawaited(stopDesktopAudioStream());
     unawaited(_disconnectSocket());
     super.dispose();
   }

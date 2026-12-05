@@ -21,6 +21,7 @@ import time
 import tomllib
 from pathlib import Path
 from typing import Any
+from urllib import request as urllib_request
 
 
 _UPDATES_CACHE: dict[str, Any] = {"checked_at": 0.0, "available": False, "count": 0, "items": []}
@@ -771,6 +772,143 @@ def _read_security_state() -> dict[str, Any]:
     }
 
 
+def _read_gpu_info() -> dict[str, Any]:
+    """Read GPU utilization, VRAM, and temperature (NVIDIA via nvidia-smi or AMD/Intel via sysfs)."""
+    if shutil.which("nvidia-smi"):
+        rc, out, _ = _run_cmd(
+            [
+                "nvidia-smi",
+                "--query-gpu=name,utilization.gpu,memory.used,memory.total,temperature.gpu",
+                "--format=csv,noheader,nounits",
+            ],
+            timeout=1.5,
+        )
+        if rc == 0 and out:
+            parts = [p.strip() for p in out.splitlines()[0].split(",")]
+            if len(parts) >= 5:
+                try:
+                    return {
+                        "available": True,
+                        "vendor": "nvidia",
+                        "name": parts[0][:48],
+                        "utilization_percent": round(float(parts[1]), 1),
+                        "vram_used_mb": int(float(parts[2])),
+                        "vram_total_mb": int(float(parts[3])),
+                        "temp_c": int(float(parts[4])),
+                    }
+                except ValueError:
+                    pass
+
+    drm_dir = Path("/sys/class/drm")
+    if drm_dir.is_dir():
+        for card in sorted(drm_dir.glob("card[0-9]")):
+            dev = card / "device"
+            busy_path = dev / "gpu_busy_percent"
+            vram_used_path = dev / "mem_info_vram_used"
+            vram_total_path = dev / "mem_info_vram_total"
+            if not (busy_path.is_file() or vram_total_path.is_file()):
+                continue
+            try:
+                util = float(busy_path.read_text(encoding="utf-8").strip()) if busy_path.is_file() else 0.0
+                vram_used = int(vram_used_path.read_text(encoding="utf-8").strip()) // (1024 * 1024) if vram_used_path.is_file() else 0
+                vram_total = int(vram_total_path.read_text(encoding="utf-8").strip()) // (1024 * 1024) if vram_total_path.is_file() else 0
+                temp_c = 0
+                for hwmon in sorted((dev / "hwmon").glob("hwmon*/temp1_input")) if (dev / "hwmon").is_dir() else []:
+                    try:
+                        temp_c = int(hwmon.read_text(encoding="utf-8").strip()) // 1000
+                        break
+                    except Exception:
+                        pass
+                return {
+                    "available": True,
+                    "vendor": "drm",
+                    "name": card.name.upper(),
+                    "utilization_percent": round(util, 1),
+                    "vram_used_mb": vram_used,
+                    "vram_total_mb": vram_total,
+                    "temp_c": temp_c,
+                }
+            except Exception:
+                continue
+
+    return {
+        "available": False,
+        "vendor": "",
+        "name": "",
+        "utilization_percent": 0.0,
+        "vram_used_mb": 0,
+        "vram_total_mb": 0,
+        "temp_c": 0,
+    }
+
+
+def _read_ollama_models() -> dict[str, Any]:
+    """Query local Ollama daemon (127.0.0.1:11434/api/ps) for currently loaded local LLMs."""
+    try:
+        req = urllib_request.Request("http://127.0.0.1:11434/api/ps", method="GET")
+        with urllib_request.urlopen(req, timeout=0.35) as resp:
+            data = json.loads(resp.read(65536).decode("utf-8", errors="replace"))
+        raw_models = data.get("models", []) if isinstance(data, dict) else []
+        models = []
+        for item in raw_models[:8]:
+            if not isinstance(item, dict):
+                continue
+            models.append({
+                "name": str(item.get("name", ""))[:64],
+                "size_mb": int(item.get("size", 0)) // (1024 * 1024),
+                "size_vram_mb": int(item.get("size_vram", 0)) // (1024 * 1024),
+            })
+        return {"available": True, "models": models}
+    except Exception:
+        return {"available": False, "models": []}
+
+
+def list_dev_ports_sync(exclude_port: int = 7842) -> list[dict[str, Any]]:
+    """Discover local listening dev-server TCP ports via `ss -tlnp` for Port Peek."""
+    if not shutil.which("ss"):
+        return []
+    rc, out, _ = _run_cmd(["ss", "-tlnp"], timeout=2.0)
+    if rc != 0 or not out:
+        return []
+    seen: set[int] = set()
+    ports: list[dict[str, Any]] = []
+    for line in out.splitlines()[1:]:
+        cols = line.split()
+        if len(cols) < 4:
+            continue
+        local_addr = cols[3]
+        if ":" not in local_addr:
+            continue
+        host_part, _, port_str = local_addr.rpartition(":")
+        if not port_str.isdigit():
+            continue
+        port_num = int(port_str)
+        if port_num < 1024 or port_num > 65535 or port_num == exclude_port or port_num in seen:
+            continue
+        proc_name = ""
+        if len(cols) >= 6:
+            m = re.search(r'"([^"]+)"', " ".join(cols[5:]))
+            if m:
+                proc_name = m.group(1)[:32]
+        # Skip common non-HTTP system daemons
+        if proc_name.lower() in {"sshd", "avahi-daemon", "cupsd", "systemd-resolve", "tailscaled"}:
+            continue
+        seen.add(port_num)
+        lan_exposed = host_part in {"0.0.0.0", "*", "[::]", "::"}
+        ports.append({
+            "port": port_num,
+            "address": host_part,
+            "process": proc_name or "server",
+            "lan_exposed": lan_exposed,
+        })
+    ports.sort(key=lambda item: item["port"])
+    return ports[:24]
+
+
+async def list_dev_ports(exclude_port: int = 7842) -> list[dict[str, Any]]:
+    return await asyncio.to_thread(list_dev_ports_sync, exclude_port)
+
+
 def read_system_state_sync() -> dict[str, Any]:
     """Collect full OS control-plane snapshot synchronously (called via thread)."""
     os_version = "unknown"
@@ -787,6 +925,8 @@ def read_system_state_sync() -> dict[str, Any]:
         "cpu_percent": cpu_load["cpu_percent"],
         "load_avg": cpu_load["load_avg"],
         "memory": _read_memory_info(),
+        "gpu": _read_gpu_info(),
+        "ollama": _read_ollama_models(),
         "battery": _read_battery(),
         "audio": _read_audio_state(),
         "brightness": _read_brightness(),
@@ -1024,6 +1164,14 @@ def execute_control_action_sync(action: str, params: dict[str, Any] | None = Non
     if action == "system.screensaver":
         ok = _spawn_detached(["omarchy-launch-screensaver"])
         return _action_result(ok, "Launched Omarchy screensaver" if ok else "Failed to launch screensaver")
+
+    if action == "system.unlock":
+        if shutil.which("loginctl"):
+            session_id = os.environ.get("XDG_SESSION_ID", "").strip()
+            cmd = ["loginctl", "unlock-session", session_id] if session_id else ["loginctl", "unlock-sessions"]
+            ok, msg = _run_omarchy_action(cmd, "Unlocked desktop session")
+            return _action_result(ok, msg, state=read_system_state_sync())
+        return _action_result(False, "loginctl is not available on this host")
 
     if action in {"system.screenshot", "capture.screenshot"}:
         shots_dir = Path.home() / "Pictures" / "Screenshots"

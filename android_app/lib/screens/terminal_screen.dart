@@ -290,7 +290,6 @@ class _TerminalScreenState extends State<TerminalScreen> {
     final queryParams = <String, String>{
       'cols': '$cols',
       'rows': '$rows',
-      if (settings.token.isNotEmpty) 'token': settings.token,
       if (targetCwd.isNotEmpty && targetCwd != '~') 'cwd': targetCwd,
     };
 

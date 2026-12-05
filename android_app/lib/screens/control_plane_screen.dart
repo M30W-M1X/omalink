@@ -217,6 +217,99 @@ class _ControlPlaneScreenState extends State<ControlPlaneScreen> {
               ],
             ),
             const SizedBox(height: 10),
+            if (s.gpu.available || s.ollama.models.isNotEmpty) ...[
+              Card(
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      if (s.gpu.available)
+                        Row(
+                          children: [
+                            Icon(Icons.memory_rounded, size: 17, color: WizardColors.violetArcane),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                '${s.gpu.name} · ${s.gpu.utilizationPercent.round()}% · '
+                                '${(s.gpu.vramUsedMb / 1024).toStringAsFixed(1)}/${(s.gpu.vramTotalMb / 1024).toStringAsFixed(1)} GB VRAM'
+                                '${s.gpu.tempC > 0 ? ' · ${s.gpu.tempC}°C' : ''}',
+                                style: TextStyle(
+                                  color: WizardColors.textPrimary,
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      if (s.ollama.models.isNotEmpty) ...[
+                        if (s.gpu.available) const SizedBox(height: 6),
+                        Wrap(
+                          spacing: 6,
+                          runSpacing: 4,
+                          children: s.ollama.models
+                              .map((m) => Chip(
+                                    visualDensity: VisualDensity.compact,
+                                    label: Text(
+                                      'Ollama: ${m.name}',
+                                      style: const TextStyle(fontSize: 11),
+                                    ),
+                                  ))
+                              .toList(),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+              ),
+              const SizedBox(height: 8),
+            ],
+            Row(
+              children: [
+                Expanded(
+                  child: OutlinedButton.icon(
+                    onPressed: () async {
+                      final active = await client.toggleDesktopAudioStream();
+                      if (!context.mounted) return;
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        SnackBar(
+                          content: Text(
+                            active
+                                ? 'Streaming desktop audio to phone'
+                                : 'Stopped desktop audio stream',
+                          ),
+                        ),
+                      );
+                    },
+                    icon: Icon(
+                      client.audioStreaming ? Icons.headset_off_rounded : Icons.headphones_rounded,
+                      size: 17,
+                    ),
+                    label: Text(client.audioStreaming ? 'Stop PC Audio' : 'PC -> Phone Audio'),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: OutlinedButton.icon(
+                    onPressed: () async {
+                      final ok = await client.authenticateAndUnlockDesktop();
+                      if (!context.mounted) return;
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        SnackBar(
+                          content: Text(
+                            ok ? 'Unlocked Omarchy desktop' : 'Biometric unlock cancelled or failed',
+                          ),
+                        ),
+                      );
+                    },
+                    icon: const Icon(Icons.fingerprint_rounded, size: 17),
+                    label: const Text('Unlock PC'),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 8),
             Row(
               children: [
                 Expanded(

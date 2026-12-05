@@ -29,6 +29,7 @@ MAX_REPLY_TEXT_CHARS = 4096
 BRIDGE_INTEGRITY_FILES = (
     "manifest.json",
     "bridge/omarchy_wizard_bridge.py",
+    "bridge/omarchy_audio.py",
     "bridge/omarchy_control.py",
     "bridge/omarchy_continuity.py",
     "bridge/omarchy_desktop.py",
@@ -385,6 +386,7 @@ def get_status(port: int) -> dict:
 
     phone = status_data.get("phone") if (status_data and isinstance(status_data.get("phone"), dict)) else {}
     replyable = status_data.get("replyable_notification") if status_data else None
+    otp_notif = status_data.get("otp_notification") if status_data else None
     tls_fp = str(status_data.get("tls_fingerprint", "") or read_cert_fingerprint()) if status_data else ""
     ts_ip = str(status_data.get("tailscale_ip", "") or "") if status_data else ""
     qr_path = ""
@@ -412,6 +414,7 @@ def get_status(port: int) -> dict:
         "phoneBattery": phone.get("battery"),
         "phoneCharging": bool(phone.get("charging", False)),
         "replyable": replyable if isinstance(replyable, dict) else None,
+        "otpNotification": otp_notif if isinstance(otp_notif, dict) else None,
         "recentTasks": tasks,
     }
 
@@ -459,8 +462,11 @@ def main() -> None:
     parser.add_argument("--toggle", choices=["on", "off"], default=None)
     parser.add_argument("--copy-url", action="store_true")
     parser.add_argument("--copy-token", action="store_true")
+    parser.add_argument("--copy-otp", action="store_true")
+    parser.add_argument("--copy-install-cmd", action="store_true")
     parser.add_argument("--ring", action="store_true")
     parser.add_argument("--send-clip", action="store_true")
+    parser.add_argument("--send-file", default="")
     parser.add_argument("--target-client-id", default="")
     parser.add_argument("--target-device", default="")
     parser.add_argument("--reply-id", default="")
@@ -522,6 +528,35 @@ def main() -> None:
     if args.copy_token:
         ok = copy_to_clipboard(token)
         print(json.dumps({"copied": "token" if ok else ""}))
+        return
+
+    if args.copy_otp:
+        status_data, _ = _local_request(args.port, "/api/status", token)
+        otp = status_data.get("otp_notification") if isinstance(status_data, dict) else None
+        code = str(otp.get("code", "")).strip() if isinstance(otp, dict) else ""
+        ok = copy_to_clipboard(code) if code else False
+        print(json.dumps({"copied": "otp" if ok else ""}))
+        return
+
+    if args.copy_install_cmd:
+        cmd = "~/.config/omarchy/plugins/omalink.panel/install.sh --no-plugin --no-restart-shell"
+        ok = copy_to_clipboard(cmd)
+        print(json.dumps({"copied": "install_cmd" if ok else ""}))
+        return
+
+    if args.send_file:
+        payload = {"path": str(Path(args.send_file).expanduser().resolve())}
+        if args.target_client_id.strip():
+            payload["target_client_id"] = args.target_client_id.strip()
+        res, _ = _local_request(
+            args.port,
+            "/api/continuity/push-file",
+            token,
+            method="POST",
+            payload=payload,
+            timeout=3.0,
+        )
+        print(json.dumps({"action": "send_file", "ok": bool(res and res.get("ok"))}))
         return
 
     if args.toggle:

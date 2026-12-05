@@ -1,5 +1,6 @@
 package io.github.m30w_m1x.omalink
 
+import android.app.KeyguardManager
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -10,7 +11,15 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
+import android.hardware.Sensor
+import android.hardware.SensorEvent
+import android.hardware.SensorEventListener
+import android.hardware.SensorManager
+import android.hardware.biometrics.BiometricManager
+import android.hardware.biometrics.BiometricPrompt
 import android.media.AudioAttributes
+import android.media.AudioFormat
+import android.media.AudioTrack
 import android.media.MediaPlayer
 import android.media.RingtoneManager
 import android.net.Uri
@@ -19,6 +28,7 @@ import android.net.nsd.NsdServiceInfo
 import android.os.BatteryManager
 import android.os.Build
 import android.os.Bundle
+import android.os.CancellationSignal
 import android.os.Environment
 import android.os.Handler
 import android.os.Looper
@@ -60,6 +70,9 @@ class MainActivity : FlutterActivity() {
     private var pendingPairUri: String? = null
     private var mediaPlayer: MediaPlayer? = null
     private var stopRingRunnable: Runnable? = null
+    private var audioTrack: AudioTrack? = null
+    private var sensorManager: SensorManager? = null
+    private var gyroListener: SensorEventListener? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -176,6 +189,36 @@ class MainActivity : FlutterActivity() {
                         } catch (_: Exception) {
                             result.success(false)
                         }
+                    }
+                    "authenticateBiometric" -> {
+                        val title = call.argument<String>("title") ?: "Confirm OmaLink Action"
+                        val subtitle = call.argument<String>("subtitle") ?: "Authenticate to continue"
+                        runBiometricPrompt(title, subtitle) { ok ->
+                            mainHandler.post { result.success(ok) }
+                        }
+                    }
+                    "startDesktopAudio" -> {
+                        val sampleRate = call.argument<Int>("sampleRate") ?: 48000
+                        val channels = call.argument<Int>("channels") ?: 2
+                        result.success(startDesktopAudioTrack(sampleRate, channels))
+                    }
+                    "writeDesktopAudio" -> {
+                        val bytes = call.argument<ByteArray>("bytes")
+                        if (bytes != null) {
+                            writeDesktopAudioBytes(bytes)
+                        }
+                        result.success(true)
+                    }
+                    "stopDesktopAudio" -> {
+                        stopDesktopAudioTrack()
+                        result.success(true)
+                    }
+                    "startGyroPointer" -> {
+                        result.success(startGyroPointer())
+                    }
+                    "stopGyroPointer" -> {
+                        stopGyroPointer()
+                        result.success(true)
                     }
                     else -> result.notImplemented()
                 }
@@ -581,8 +624,147 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    private fun runBiometricPrompt(
+        title: String,
+        subtitle: String,
+        onComplete: (Boolean) -> Unit,
+    ) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) {
+            val km = getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
+            onComplete(km == null || !km.isDeviceSecure)
+            return
+        }
+        try {
+            val builder = BiometricPrompt.Builder(this)
+                .setTitle(title)
+                .setSubtitle(subtitle)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                builder.setAllowedAuthenticators(
+                    BiometricManager.Authenticators.BIOMETRIC_STRONG or
+                        BiometricManager.Authenticators.BIOMETRIC_WEAK or
+                        BiometricManager.Authenticators.DEVICE_CREDENTIAL,
+                )
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                @Suppress("DEPRECATION")
+                builder.setDeviceCredentialAllowed(true)
+            } else {
+                builder.setNegativeButton("Cancel", mainExecutor) { _, _ -> onComplete(false) }
+            }
+            val prompt = builder.build()
+            prompt.authenticate(
+                CancellationSignal(),
+                mainExecutor,
+                object : BiometricPrompt.AuthenticationCallback() {
+                    override fun onAuthenticationSucceeded(res: BiometricPrompt.AuthenticationResult?) {
+                        onComplete(true)
+                    }
+
+                    override fun onAuthenticationError(errorCode: Int, errString: CharSequence?) {
+                        onComplete(false)
+                    }
+                },
+            )
+        } catch (_: Exception) {
+            onComplete(false)
+        }
+    }
+
+    private fun startDesktopAudioTrack(sampleRate: Int, channels: Int): Boolean {
+        stopDesktopAudioTrack()
+        return try {
+            val channelMask = if (channels == 1) {
+                AudioFormat.CHANNEL_OUT_MONO
+            } else {
+                AudioFormat.CHANNEL_OUT_STEREO
+            }
+            val minBuf = AudioTrack.getMinBufferSize(
+                sampleRate,
+                channelMask,
+                AudioFormat.ENCODING_PCM_16BIT,
+            ).coerceAtLeast(7680)
+            val track = AudioTrack.Builder()
+                .setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_MEDIA)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                        .build(),
+                )
+                .setAudioFormat(
+                    AudioFormat.Builder()
+                        .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                        .setSampleRate(sampleRate)
+                        .setChannelMask(channelMask)
+                        .build(),
+                )
+                .setBufferSizeInBytes(minBuf * 2)
+                .setTransferMode(AudioTrack.MODE_STREAM)
+                .build()
+            track.play()
+            audioTrack = track
+            true
+        } catch (_: Exception) {
+            stopDesktopAudioTrack()
+            false
+        }
+    }
+
+    private fun writeDesktopAudioBytes(bytes: ByteArray) {
+        try {
+            audioTrack?.write(bytes, 0, bytes.size, AudioTrack.WRITE_NON_BLOCKING)
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun stopDesktopAudioTrack() {
+        try {
+            audioTrack?.pause()
+            audioTrack?.flush()
+            audioTrack?.stop()
+            audioTrack?.release()
+        } catch (_: Exception) {
+        }
+        audioTrack = null
+    }
+
+    private fun startGyroPointer(): Boolean {
+        stopGyroPointer()
+        val sm = getSystemService(Context.SENSOR_SERVICE) as? SensorManager ?: return false
+        val gyro = sm.getDefaultSensor(Sensor.TYPE_GYROSCOPE) ?: return false
+        val listener = object : SensorEventListener {
+            override fun onSensorChanged(event: SensorEvent) {
+                val dx = (-event.values[2] * 18.0).toDouble()
+                val dy = (-event.values[0] * 18.0).toDouble()
+                if (kotlin.math.abs(dx) < 0.35 && kotlin.math.abs(dy) < 0.35) return
+                mainHandler.post {
+                    eventSink?.success(
+                        mapOf(
+                            "event" to "gyro_delta",
+                            "dx" to dx,
+                            "dy" to dy,
+                        ),
+                    )
+                }
+            }
+
+            override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
+        }
+        sensorManager = sm
+        gyroListener = listener
+        return sm.registerListener(listener, gyro, SensorManager.SENSOR_DELAY_GAME)
+    }
+
+    private fun stopGyroPointer() {
+        val listener = gyroListener
+        if (listener != null) {
+            sensorManager?.unregisterListener(listener)
+        }
+        gyroListener = null
+    }
+
     override fun onDestroy() {
         stopRinging()
+        stopDesktopAudioTrack()
+        stopGyroPointer()
         ioExecutor.shutdownNow()
         super.onDestroy()
     }

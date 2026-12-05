@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:material_ui/material_ui.dart';
 
 import '../services/bridge_client.dart';
+import '../services/continuity_service.dart';
 import '../theme/wizard_theme.dart';
 
 class TrackpadScreen extends StatefulWidget {
@@ -25,6 +26,7 @@ class _TrackpadScreenState extends State<TrackpadScreen> {
   StreamSubscription<dynamic>? _wsSub;
   bool _connected = false;
   bool _presentationMode = false;
+  bool _gyroLaser = false;
   bool _showKeyboard = false;
   double _sensitivity = 1.8;
   String _statusText = 'Connecting...';
@@ -44,7 +46,6 @@ class _TrackpadScreenState extends State<TrackpadScreen> {
     final settings = widget.client.settings;
     final uri = Uri.parse(settings.desktopWsUrl).replace(queryParameters: {
       'paused': '1',
-      if (settings.token.isNotEmpty) 'token': settings.token,
     });
     try {
       final ws = await WebSocket.connect(
@@ -110,8 +111,23 @@ class _TrackpadScreenState extends State<TrackpadScreen> {
     });
   }
 
+  Future<void> _toggleGyroLaser() async {
+    if (_gyroLaser) {
+      await ContinuityService.instance.stopGyroPointer();
+      if (mounted) setState(() => _gyroLaser = false);
+      return;
+    }
+    final ok = await ContinuityService.instance.startGyroPointer((dx, dy) {
+      _send({'type': 'move', 'dx': dx * _sensitivity, 'dy': dy * _sensitivity});
+    });
+    if (mounted) {
+      setState(() => _gyroLaser = ok);
+    }
+  }
+
   @override
   void dispose() {
+    unawaited(ContinuityService.instance.stopGyroPointer());
     unawaited(_wsSub?.cancel());
     unawaited(_ws?.close());
     _textController.dispose();
@@ -142,6 +158,15 @@ class _TrackpadScreenState extends State<TrackpadScreen> {
           ],
         ),
         actions: [
+          if (_presentationMode)
+            IconButton(
+              tooltip: _gyroLaser ? 'Disable Air-Mouse' : 'Gyroscope Air-Mouse',
+              onPressed: () => unawaited(_toggleGyroLaser()),
+              icon: Icon(
+                Icons.my_location_rounded,
+                color: _gyroLaser ? WizardColors.coralError : WizardColors.goldStarlight,
+              ),
+            ),
           IconButton(
             tooltip: _presentationMode ? 'Trackpad Mode' : 'Presentation Mode',
             onPressed: () => setState(() => _presentationMode = !_presentationMode),
