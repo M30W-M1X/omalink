@@ -85,6 +85,14 @@ class PendingShareRequest {
   }
 }
 
+class PendingPhoneHandoffRequest {
+  const PendingPhoneHandoffRequest({required this.url});
+
+  final String url;
+
+  bool matches(PendingPhoneHandoffRequest other) => url == other.url;
+}
+
 class BridgeClient extends ChangeNotifier {
   BridgeClient({
     SettingsStore? settingsStore,
@@ -238,6 +246,9 @@ class BridgeClient extends ChangeNotifier {
 
   PendingShareRequest? _pendingShare;
   PendingShareRequest? get pendingShare => _pendingShare;
+
+  PendingPhoneHandoffRequest? _pendingPhoneHandoff;
+  PendingPhoneHandoffRequest? get pendingPhoneHandoff => _pendingPhoneHandoff;
   final Set<String> _notifiedTaskIds = <String>{};
   bool _disposed = false;
 
@@ -548,6 +559,11 @@ class BridgeClient extends ChangeNotifier {
   bool get isAppForeground => _isAppForeground;
   int _lastReportedBattery = -1;
   bool? _lastReportedCharging;
+  String _lastReportedNetworkType = '';
+  int _lastReportedSignalBars = -2;
+  bool? _lastReportedHotspot;
+  bool? _lastReportedProximity;
+  bool _wasDisconnectedWhileProximityArmed = false;
 
   void setAppLifecycle({required bool isForeground}) {
     if (_isAppForeground == isForeground) {
@@ -650,6 +666,14 @@ class BridgeClient extends ChangeNotifier {
         cancelOnError: true,
       );
       notifyListeners();
+      if (_settings.proximityAutoLock &&
+          _wasDisconnectedWhileProximityArmed &&
+          _isAppForeground) {
+        _wasDisconnectedWhileProximityArmed = false;
+        unawaited(authenticateAndUnlockDesktop());
+      } else {
+        _wasDisconnectedWhileProximityArmed = false;
+      }
       unawaited(_reportDeviceBattery(force: true));
       unawaited(refreshSystemState());
       unawaited(browseDirectory());
@@ -664,6 +688,9 @@ class BridgeClient extends ChangeNotifier {
 
   void _scheduleReconnect() {
     if (_disposed || _settings.demoMode) return;
+    if (_settings.proximityAutoLock) {
+      _wasDisconnectedWhileProximityArmed = true;
+    }
     _connectionState = BridgeConnectionState.disconnected;
     notifyListeners();
     _reconnectTimer?.cancel();
@@ -842,6 +869,33 @@ class BridgeClient extends ChangeNotifier {
             _recordContinuityActivity('file', 'File Offered', fName);
             notifyListeners();
           }
+          break;
+        case 'continuity.handoff_to_phone':
+          final targetUrl = data['url']?.toString().trim() ?? '';
+          if (targetUrl.isNotEmpty) {
+            _pendingPhoneHandoff = PendingPhoneHandoffRequest(url: targetUrl);
+            _continuityBanner = 'Desktop sent link: $targetUrl';
+            _recordContinuityActivity('handoff', 'Continue on Phone', targetUrl);
+            notifyListeners();
+          }
+          break;
+        case 'phone.call_action':
+          final act = data['action']?.toString().trim() ?? '';
+          final numStr = data['number']?.toString().trim() ?? '';
+          if (act.isNotEmpty) {
+            unawaited(ContinuityService.instance.handleCallAction(act, number: numStr));
+            _recordContinuityActivity('call', 'Desktop Call Control', act.toUpperCase());
+          }
+          break;
+        case 'phone.hotspot_request':
+          unawaited(ContinuityService.instance.openHotspotSettings());
+          _continuityBanner = 'Desktop requested Personal Hotspot';
+          _recordContinuityActivity('handoff', 'Personal Hotspot', 'Opened Hotspot controls');
+          break;
+        case 'phone.mirror_request':
+          unawaited(startPhoneMirrorStream());
+          _continuityBanner = 'Streaming Phone Mirror to Omarchy desktop';
+          _recordContinuityActivity('handoff', 'Phone Mirroring', 'Started screen mirror stream');
           break;
         case 'sessions.updated':
           final rawSessions = data['sessions'] as List<dynamic>?;
@@ -1585,10 +1639,15 @@ class BridgeClient extends ChangeNotifier {
   Future<void> _reportDeviceBattery({bool force = false}) async {
     final status = await ContinuityService.instance.getDeviceStatus();
     if (status == null || status.battery < 0) return;
+    final prox = _settings.proximityAutoLock;
     if (!force &&
         status.name == _lastReportedName &&
         status.battery == _lastReportedBattery &&
-        status.charging == _lastReportedCharging) {
+        status.charging == _lastReportedCharging &&
+        status.networkType == _lastReportedNetworkType &&
+        status.signalBars == _lastReportedSignalBars &&
+        status.hotspotActive == _lastReportedHotspot &&
+        prox == _lastReportedProximity) {
       return;
     }
     final ws = _ws;
@@ -1599,10 +1658,18 @@ class BridgeClient extends ChangeNotifier {
           'name': status.name,
           'battery': status.battery,
           'charging': status.charging,
+          'network_type': status.networkType,
+          'signal_bars': status.signalBars,
+          'hotspot_active': status.hotspotActive,
+          'proximity_auto_lock': prox,
         }));
         _lastReportedName = status.name;
         _lastReportedBattery = status.battery;
         _lastReportedCharging = status.charging;
+        _lastReportedNetworkType = status.networkType;
+        _lastReportedSignalBars = status.signalBars;
+        _lastReportedHotspot = status.hotspotActive;
+        _lastReportedProximity = prox;
       } catch (_) {}
     }
   }
@@ -2697,6 +2764,340 @@ class BridgeClient extends ChangeNotifier {
     notifyListeners();
   }
 
+  void dismissPendingPhoneHandoff([PendingPhoneHandoffRequest? expected]) {
+    if (_pendingPhoneHandoff == null) return;
+    _pendingPhoneHandoff = null;
+    notifyListeners();
+  }
+
+  Future<bool> confirmPendingPhoneHandoff(PendingPhoneHandoffRequest expected) async {
+    final current = _pendingPhoneHandoff;
+    if (current == null) return false;
+    if (!identical(current, expected) || !current.matches(expected)) {
+      _pendingPhoneHandoff = null;
+      notifyListeners();
+      return false;
+    }
+    _pendingPhoneHandoff = null;
+    notifyListeners();
+    final opened = await ContinuityService.instance.openExternalUri(expected.url);
+    if (opened) {
+      _continuityBanner = 'Opened link from Omarchy desktop';
+      notifyListeners();
+    }
+    return opened;
+  }
+
+  Future<void> updateProximityAutoLock(bool enabled) async {
+    _settings = _settings.copyWith(proximityAutoLock: enabled);
+    if (!enabled) {
+      _wasDisconnectedWhileProximityArmed = false;
+    }
+    await _settingsStore.save(_settings);
+    notifyListeners();
+    unawaited(_reportDeviceBattery(force: true));
+  }
+
+  bool _sidecarEnabled = false;
+  bool get sidecarEnabled => _sidecarEnabled;
+
+  Future<bool> toggleSidecarDisplay({int width = 1280, int height = 800}) async {
+    final targetEnable = !_sidecarEnabled;
+    if (_settings.demoMode) {
+      _sidecarEnabled = targetEnable;
+      _systemMessage = targetEnable
+          ? 'Enabled Sidecar virtual monitor OMALINK-SIDECAR (demo)'
+          : 'Disabled Sidecar virtual monitor (demo)';
+      notifyListeners();
+      return _sidecarEnabled;
+    }
+    try {
+      final resp = await http
+          .post(
+            Uri.parse('${_settings.httpBaseUrl}/api/desktop/sidecar'),
+            headers: _headers,
+            body: jsonEncode({
+              'enable': targetEnable,
+              'width': width,
+              'height': height,
+            }),
+          )
+          .timeout(const Duration(seconds: 8));
+      final decoded = jsonDecode(resp.body) as Map<String, dynamic>;
+      if (resp.statusCode < 400 && decoded['ok'] == true) {
+        _sidecarEnabled = decoded['enabled'] == true;
+        _systemMessage = decoded['message']?.toString();
+        notifyListeners();
+        return _sidecarEnabled;
+      }
+      _systemMessage = decoded['error']?.toString() ?? 'Sidecar toggle failed';
+      notifyListeners();
+    } catch (e) {
+      _systemMessage = 'Sidecar error: $e';
+      notifyListeners();
+    }
+    return _sidecarEnabled;
+  }
+
+  WebSocket? _airplayWs;
+  bool _airplayStreaming = false;
+  bool get airplayStreaming => _airplayStreaming;
+
+  Future<bool> toggleAirPlayToDesktop() async {
+    if (_airplayStreaming) {
+      await stopAirPlayToDesktop();
+      return false;
+    }
+    if (_settings.demoMode) {
+      _airplayStreaming = true;
+      _continuityBanner = 'Casting phone audio to Omarchy PipeWire speakers (demo)';
+      notifyListeners();
+      return true;
+    }
+    try {
+      final ws = await WebSocket.connect(
+        _settings.audioInWsUrl,
+        headers: {'Authorization': 'Bearer ${_settings.token}'},
+      ).timeout(const Duration(seconds: 6));
+      final started = await ContinuityService.instance.startMicAudioCapture((pcm) {
+        if (_airplayWs != null && _airplayWs!.readyState == WebSocket.open) {
+          try {
+            _airplayWs!.add(pcm);
+          } catch (_) {}
+        }
+      });
+      if (!started) {
+        await ws.close();
+        _continuityBanner = 'Grant Microphone permission to cast audio to PC';
+        notifyListeners();
+        return false;
+      }
+      _airplayWs = ws;
+      _airplayStreaming = true;
+      _continuityBanner = 'Casting 48 kHz audio to Omarchy PipeWire speakers';
+      ws.done.then((_) => unawaited(stopAirPlayToDesktop()));
+      notifyListeners();
+      return true;
+    } catch (_) {
+      await stopAirPlayToDesktop();
+      _continuityBanner = 'Could not connect AirPlay audio stream';
+      notifyListeners();
+      return false;
+    }
+  }
+
+  Future<void> stopAirPlayToDesktop() async {
+    await ContinuityService.instance.stopMicAudioCapture();
+    try {
+      _airplayWs?.add(jsonEncode({'type': 'stop'}));
+      await _airplayWs?.close();
+    } catch (_) {}
+    _airplayWs = null;
+    if (_airplayStreaming) {
+      _airplayStreaming = false;
+      notifyListeners();
+    }
+  }
+
+  WebSocket? _cameraWs;
+  bool _cameraStreaming = false;
+  bool get cameraStreaming => _cameraStreaming;
+  String _cameraLens = 'back';
+  String get cameraLens => _cameraLens;
+
+  Future<bool> toggleContinuityCamera({String? lens}) async {
+    if (lens != null && lens.isNotEmpty) {
+      _cameraLens = lens;
+    }
+    if (_cameraStreaming) {
+      await stopContinuityCameraStream();
+      return false;
+    }
+    if (_settings.demoMode) {
+      _cameraStreaming = true;
+      _continuityBanner = 'Streaming Continuity Camera (${_cameraLens.toUpperCase()}) to Omarchy (demo)';
+      notifyListeners();
+      return true;
+    }
+    try {
+      final ws = await WebSocket.connect(
+        _settings.cameraWsUrl,
+        headers: {'Authorization': 'Bearer ${_settings.token}'},
+      ).timeout(const Duration(seconds: 6));
+      final started = await ContinuityService.instance.startContinuityCamera(
+        (jpeg) {
+          if (_cameraWs != null && _cameraWs!.readyState == WebSocket.open) {
+            try {
+              _cameraWs!.add(jpeg);
+            } catch (_) {}
+          }
+        },
+        lens: _cameraLens,
+      );
+      if (!started) {
+        await ws.close();
+        _continuityBanner = 'Grant Camera permission to start Continuity Camera';
+        notifyListeners();
+        return false;
+      }
+      _cameraWs = ws;
+      _cameraStreaming = true;
+      _continuityBanner = 'Continuity Camera (${_cameraLens.toUpperCase()}) live on Omarchy!';
+      ws.done.then((_) => unawaited(stopContinuityCameraStream()));
+      notifyListeners();
+      return true;
+    } catch (_) {
+      await stopContinuityCameraStream();
+      _continuityBanner = 'Could not start Continuity Camera stream';
+      notifyListeners();
+      return false;
+    }
+  }
+
+  Future<void> stopContinuityCameraStream() async {
+    await ContinuityService.instance.stopContinuityCamera();
+    try {
+      await _cameraWs?.close();
+    } catch (_) {}
+    _cameraWs = null;
+    if (_cameraStreaming) {
+      _cameraStreaming = false;
+      notifyListeners();
+    }
+  }
+
+  WebSocket? _phoneMirrorWs;
+  Timer? _phoneMirrorTimer;
+  bool _phoneMirrorStreaming = false;
+  bool get phoneMirrorStreaming => _phoneMirrorStreaming;
+  bool _mirrorCaptureInFlight = false;
+
+  Future<bool> togglePhoneMirrorStream() async {
+    if (_phoneMirrorStreaming) {
+      await stopPhoneMirrorStream();
+      return false;
+    }
+    return startPhoneMirrorStream();
+  }
+
+  Future<bool> startPhoneMirrorStream() async {
+    if (_phoneMirrorStreaming) return true;
+    if (_settings.demoMode) {
+      _phoneMirrorStreaming = true;
+      _continuityBanner = 'Mirroring phone screen to Omarchy desktop (demo)';
+      notifyListeners();
+      return true;
+    }
+    try {
+      final ws = await WebSocket.connect(
+        _settings.phoneMirrorWsUrl,
+        headers: {'Authorization': 'Bearer ${_settings.token}'},
+      ).timeout(const Duration(seconds: 6));
+      _phoneMirrorWs = ws;
+      _phoneMirrorStreaming = true;
+      ws.done.then((_) => unawaited(stopPhoneMirrorStream()));
+      _phoneMirrorTimer?.cancel();
+      _phoneMirrorTimer = Timer.periodic(const Duration(milliseconds: 260), (_) async {
+        if (_mirrorCaptureInFlight ||
+            !_phoneMirrorStreaming ||
+            _phoneMirrorWs == null ||
+            _phoneMirrorWs!.readyState != WebSocket.open) {
+          return;
+        }
+        _mirrorCaptureInFlight = true;
+        try {
+          final jpeg = await ContinuityService.instance.captureWindowJpeg();
+          if (jpeg != null &&
+              jpeg.isNotEmpty &&
+              _phoneMirrorWs != null &&
+              _phoneMirrorWs!.readyState == WebSocket.open) {
+            _phoneMirrorWs!.add(jpeg);
+          }
+        } catch (_) {
+        } finally {
+          _mirrorCaptureInFlight = false;
+        }
+      });
+      notifyListeners();
+      return true;
+    } catch (_) {
+      await stopPhoneMirrorStream();
+      return false;
+    }
+  }
+
+  Future<void> stopPhoneMirrorStream() async {
+    _phoneMirrorTimer?.cancel();
+    _phoneMirrorTimer = null;
+    try {
+      await _phoneMirrorWs?.close();
+    } catch (_) {}
+    _phoneMirrorWs = null;
+    if (_phoneMirrorStreaming) {
+      _phoneMirrorStreaming = false;
+      notifyListeners();
+    }
+  }
+
+  Future<bool> pushPngBytesToOmarchyClipboard(
+    Uint8List pngBytes, {
+    String label = 'Sketch',
+  }) async {
+    if (pngBytes.isEmpty) return false;
+    if (_settings.demoMode) {
+      _continuityBanner = 'Copied $label PNG (${(pngBytes.length / 1024).ceil()} KB) to Omarchy clipboard (demo)';
+      _recordContinuityActivity('clipboard', '$label Sent to PC', 'Ready to Ctrl+V on Omarchy');
+      return true;
+    }
+    try {
+      final resp = await http
+          .post(
+            Uri.parse('${_settings.httpBaseUrl}/api/continuity/clipboard/image'),
+            headers: _headers,
+            body: jsonEncode({
+              'data_base64': base64Encode(pngBytes),
+              'notify': true,
+            }),
+          )
+          .timeout(const Duration(seconds: 10));
+      if (resp.statusCode >= 200 && resp.statusCode < 300) {
+        _continuityBanner = 'Copied $label PNG to Omarchy clipboard (press Ctrl+V on PC)!';
+        _recordContinuityActivity('clipboard', '$label Sent to PC', 'Copied PNG image to Wayland clipboard');
+        return true;
+      }
+    } catch (_) {}
+    _continuityBanner = 'Failed to copy $label PNG to Omarchy clipboard.';
+    notifyListeners();
+    return false;
+  }
+
+  Future<bool> scanDocumentToOmarchyClipboard() async {
+    if (_settings.demoMode) {
+      _continuityBanner = 'Scanned document PNG to Omarchy clipboard (demo)';
+      _recordContinuityActivity('clipboard', 'Document Scanned', 'Copied PNG scan to Omarchy');
+      return true;
+    }
+    final b64 = await ContinuityService.instance.captureDocumentPngBase64();
+    if (b64 == null || b64.isEmpty) return false;
+    try {
+      final bytes = base64Decode(b64);
+      return await pushPngBytesToOmarchyClipboard(bytes, label: 'Document Scan');
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<bool> dialNumberOnPhone(String number) async {
+    final clean = number.trim();
+    if (clean.isEmpty) return false;
+    if (_settings.demoMode) {
+      _continuityBanner = 'Opened phone dialer for $clean (demo)';
+      notifyListeners();
+      return true;
+    }
+    return ContinuityService.instance.handleCallAction('dial', number: clean);
+  }
+
   @override
   void dispose() {
     if (_disposed) return;
@@ -2707,6 +3108,9 @@ class BridgeClient extends ChangeNotifier {
     _batteryTimer?.cancel();
     _vitalsTimer?.cancel();
     unawaited(stopDesktopAudioStream());
+    unawaited(stopAirPlayToDesktop());
+    unawaited(stopContinuityCameraStream());
+    unawaited(stopPhoneMirrorStream());
     unawaited(_disconnectSocket());
     super.dispose();
   }

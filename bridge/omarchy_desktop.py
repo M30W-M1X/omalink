@@ -741,3 +741,68 @@ async def handle_desktop_websocket(
     finally:
         await asyncio.to_thread(pointer.close)
         await ws.close()
+
+
+SIDECAR_OUTPUT_NAME = "OMALINK-SIDECAR"
+_ACTIVE_SIDECAR_OUTPUT: str = ""
+
+
+def set_sidecar_display_sync(
+    enabled: bool,
+    width: int = 1920,
+    height: int = 1200,
+    refresh_hz: int = 60,
+) -> dict[str, Any]:
+    """Create or remove a dedicated virtual headless Hyprland 2nd monitor (Apple Sidecar mode)."""
+    global _ACTIVE_SIDECAR_OUTPUT
+    env = resolve_wayland_env()
+    hyprctl = shutil.which("hyprctl", path=env.get("PATH"))
+    if not hyprctl:
+        return {"ok": False, "error": "hyprctl is required for Sidecar virtual display"}
+
+    w = max(800, min(3840, int(width)))
+    h = max(600, min(2400, int(height)))
+    hz = max(30, min(120, int(refresh_hz)))
+
+    before = {m["name"] for m in read_monitors_and_workspaces_sync(env)["monitors"]}
+
+    if not enabled:
+        target = _ACTIVE_SIDECAR_OUTPUT or (SIDECAR_OUTPUT_NAME if SIDECAR_OUTPUT_NAME in before else "")
+        if not target:
+            target = next((n for n in sorted(before) if n.startswith("HEADLESS-")), "")
+        if target:
+            subprocess.run([hyprctl, "output", "remove", target], capture_output=True, timeout=3.0, env=env)
+        _ACTIVE_SIDECAR_OUTPUT = ""
+        return {"ok": True, "enabled": False, "output": ""}
+
+    if _ACTIVE_SIDECAR_OUTPUT and _ACTIVE_SIDECAR_OUTPUT in before:
+        out_name = _ACTIVE_SIDECAR_OUTPUT
+    elif SIDECAR_OUTPUT_NAME in before:
+        out_name = SIDECAR_OUTPUT_NAME
+    else:
+        res = subprocess.run(
+            [hyprctl, "output", "create", "headless", SIDECAR_OUTPUT_NAME],
+            capture_output=True,
+            text=True,
+            timeout=3.0,
+            env=env,
+        )
+        if res.returncode != 0:
+            return {"ok": False, "error": res.stderr.strip() or res.stdout.strip() or "Failed to create headless output"}
+        time.sleep(0.15)
+        after = {m["name"] for m in read_monitors_and_workspaces_sync(env)["monitors"]}
+        created = sorted(after - before)
+        out_name = created[0] if created else SIDECAR_OUTPUT_NAME
+
+    _ACTIVE_SIDECAR_OUTPUT = out_name
+    subprocess.run(
+        [hyprctl, "keyword", "monitor", f"{out_name},{w}x{h}@{hz},auto,1"],
+        capture_output=True,
+        timeout=3.0,
+        env=env,
+    )
+    return {"ok": True, "enabled": True, "output": out_name, "width": w, "height": h}
+
+
+async def set_sidecar_display(enabled: bool, width: int = 1920, height: int = 1200) -> dict[str, Any]:
+    return await asyncio.to_thread(set_sidecar_display_sync, enabled, width, height)

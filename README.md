@@ -110,12 +110,14 @@ No Python pip dependencies are required — the bridge runs on **Python 3.11+ st
   - **Live Desktop-to-Phone Audio (`/ws/audio`):** Stream 48 kHz stereo PCM audio from your Omarchy desktop (`pw-record`) directly to headphones paired with your Android phone.
 - **Omarchy Control Plane, GPU/VRAM & Local LLM (`ollama`) Telemetry**
   - Live vitals (CPU, RAM, **NVIDIA/AMD/Intel GPU utilization & VRAM**, active **Ollama** local models, battery), PipeWire audio/sinks, MPRIS media controls, brightness, Hyprland workspaces, Omarchy toggles, Bluetooth, reminders, screenshots/recordings, and **Biometric Desktop Approval (`omalink-approve`)**.
-- **Wayland Remote Desktop, Wireless Trackpad & Gyro Air-Mouse**
-  - Low-latency Wayland screen stream (`grim`), pan/zoom, virtual mouse pointer (`zwlr_virtual_pointer_manager_v1`), keyboard input (`wtype`), and **Gyroscope Air-Mouse / Laser Pointer** in Presentation Mode.
-- **Apple-Grade Continuity (Phone ↔ Omarchy)**
-  - **Omarchy Top-Bar Connected Device Card:** Real phone name, 10-segment battery gauge, `● LINKED` badge, **1-tap 2FA / OTP Code Copy**, `Ring Phone`, `Send Clip`, and inline quick-reply over bounded `stdin`.
-  - **Auto-Pause Desktop Media on Calls:** Automatically pauses Spotify/MPRIS playback when your phone rings and resumes when the call ends.
-  - **Desktop-to-Phone File Drop (`omalink-send <file>`):** Push any file straight to your linked phone, plus **Text & PNG Image Universal Clipboard** (`wl-copy`/`wl-paste`) and **Continue on Omarchy** Share Sheet handoff.
+- **Wayland Remote Desktop, Sidecar 2nd Monitor, Wireless Trackpad & Gyro Air-Mouse**
+  - Low-latency Wayland screen stream (`grim`), pan/zoom, virtual mouse pointer (`zwlr_virtual_pointer_manager_v1`), keyboard input (`wtype`), **1-tap Sidecar Mode** (`OMALINK-SIDECAR` virtual headless 2nd Hyprland monitor), and **Gyroscope Air-Mouse / Laser Pointer**.
+- **Full Apple-Grade Continuity Suite (Phone ↔ Omarchy)**
+  - **Omarchy Top-Bar Connected Device Card:** Real phone name, 10-segment battery gauge, **5G / LTE / Wi-Fi signal bars & Personal Hotspot status**, `● LINKED` badge, **1-tap 2FA / OTP Code Copy**, `Ring Phone`, `Send Clip`, `Open URL` (**Reverse Handoff**), `Mirror` (**macOS Sequoia-style Phone Mirroring**), `Hotspot`, and inline quick-reply.
+  - **Drag-and-Drop AirDrop onto Top Bar:** Drag any file or folder (auto-zipped safely without following symlinks) directly onto the OmaLink top-bar icon or `CONNECTED DEVICE` card, or run `omalink-send <path>`.
+  - **Full Phone Call Control & Auto-Pause Media:** **Accept** or **Decline** incoming phone calls directly from your Omarchy top bar while automatically pausing/resuming Spotify/MPRIS playback.
+  - **Continuity Camera, Sketch Pad & Document Scanner:** Draw with finger or stylus on **Continuity Sketch** or snap a **Document Scan** straight to your Omarchy Wayland PNG clipboard (`Ctrl+V` anywhere), and stream live wireless **Continuity Camera** frames (`/ws/camera` + `v4l2loopback` support).
+  - **Two-Way PipeWire Audio & Proximity Auto-Lock/Unlock:** Stream desktop audio to phone headphones (`/ws/audio`) **and** cast phone audio to desktop PipeWire speakers (**AirPlay Receiver**, `/ws/audio-in`), plus optional **Proximity Auto-Lock** when leaving LAN range and **Biometric Unlock** when you return.
 - **Interactive PTY Terminal, 2-Way File Explorer & Hardened Security**
   - Full login shell over WebSockets (`/ws/terminal`) with `xterm` and 2-way file browser/preview/Trash.
   - **In-App Open-Source QR Scanner (ZXing)**, **Automatic LAN ↔ Tailscale Failover**, **Saved Multi-Host Switcher**, **Hardware-Backed AndroidKeyStore AES-GCM Token Vault**, **Dynamic Home Screen Widget**, and **Configurable Quick Settings Tile**.

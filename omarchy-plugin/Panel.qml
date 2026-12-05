@@ -32,6 +32,10 @@ Panel {
   property string phoneClientId: ""
   property int phoneBattery: -1
   property bool phoneCharging: false
+  property string phoneNetworkType: ""
+  property int phoneSignalBars: -1
+  property bool phoneHotspotActive: false
+  property var activeCall: null
   property var replyable: null
   property var otpNotification: null
   property var recentTasks: []
@@ -90,6 +94,10 @@ Panel {
       phoneClientId = parsed.phoneClientId ? String(parsed.phoneClientId) : ""
       phoneBattery = (parsed.phoneBattery !== null && parsed.phoneBattery !== undefined) ? Number(parsed.phoneBattery) : -1
       phoneCharging = parsed.phoneCharging === true
+      phoneNetworkType = parsed.phoneNetworkType ? String(parsed.phoneNetworkType) : ""
+      phoneSignalBars = (parsed.phoneSignalBars !== null && parsed.phoneSignalBars !== undefined) ? Number(parsed.phoneSignalBars) : -1
+      phoneHotspotActive = parsed.phoneHotspotActive === true
+      activeCall = parsed.activeCall || null
       replyable = parsed.replyable || null
       otpNotification = parsed.otpNotification || null
       recentTasks = Array.isArray(parsed.recentTasks) ? parsed.recentTasks : []
@@ -153,6 +161,55 @@ Panel {
       "--target-device", root.phoneName
     ]
     copyProc.running = true
+  }
+
+  function handoffToPhone() {
+    if (helperPath === "" || copyProc.running || root.phoneClientId === "") return
+    copyProc.command = [
+      "python3", helperPath, "--port", String(bridgePort),
+      "--handoff-to-phone", "--target-client-id", root.phoneClientId
+    ]
+    copyProc.running = true
+  }
+
+  function sendDroppedFile(rawUrl) {
+    if (helperPath === "" || copyProc.running || !rawUrl) return
+    var localPath = decodeURIComponent(String(rawUrl).replace(/^file:\/\//, "")).trim()
+    if (localPath === "") return
+    var cmd = ["python3", helperPath, "--port", String(bridgePort), "--send-file", localPath]
+    if (root.connectedClients === 1 && root.phoneClientId !== "") {
+      cmd.push("--target-client-id", root.phoneClientId)
+    }
+    copyProc.command = cmd
+    copyProc.running = true
+  }
+
+  function sendCallAction(act) {
+    if (helperPath === "" || copyProc.running) return
+    copyProc.command = ["python3", helperPath, "--port", String(bridgePort), "--call-action", act]
+    copyProc.running = true
+  }
+
+  function triggerHotspot() {
+    if (helperPath === "" || copyProc.running) return
+    copyProc.command = ["python3", helperPath, "--port", String(bridgePort), "--hotspot"]
+    copyProc.running = true
+  }
+
+  function mirrorPhone() {
+    if (helperPath === "" || copyProc.running) return
+    copyProc.command = ["python3", helperPath, "--port", String(bridgePort), "--mirror-phone"]
+    copyProc.running = true
+  }
+
+  function formatSignalBars(bars) {
+    if (bars < 0) return ""
+    var glyphs = ["▁", "▃", "▅", "▇"]
+    var out = ""
+    for (var i = 0; i < 4; i++) {
+      out += (i < bars) ? glyphs[i] : "·"
+    }
+    return out
   }
 
   function sendQuickReply(replyText) {
@@ -220,6 +277,11 @@ Panel {
           else if (res.copied === "install_cmd") root.showFlash("Copied verified install command")
           else if (res.action === "ring") root.showFlash(res.ok ? "Ringing connected phone..." : "No phone connected")
           else if (res.action === "send_clip") root.showFlash(res.ok ? "Sent desktop clipboard to phone" : "Clipboard empty or no phone connected")
+          else if (res.action === "send_file") root.showFlash(res.ok ? "AirDropped to connected phone" : "AirDrop failed (check connection)")
+          else if (res.action === "handoff") root.showFlash(res.ok ? "Sent URL Handoff to phone" : "Copy an http/https/spotify URL first")
+          else if (res.action === "call") root.showFlash(res.ok ? ("Call " + (res.callAction === "accept" ? "answered" : "declined")) : "Call control unavailable")
+          else if (res.action === "hotspot") root.showFlash(res.ok ? "Requested Personal Hotspot on phone" : "No phone connected")
+          else if (res.action === "mirror_phone") root.showFlash(res.ok ? "Launching Phone Mirror..." : "Phone Mirror unavailable")
         } catch (e) {}
       }
     }
@@ -265,6 +327,17 @@ Panel {
       if (b === Qt.RightButton) root.toggleBridge()
       else if (b === Qt.MiddleButton) root.refresh()
       else root.toggle()
+    }
+
+    DropArea {
+      anchors.fill: parent
+      enabled: root.bridgeActive && root.connectedClients > 0
+      onDropped: function(drop) {
+        if (drop.hasUrls && drop.urls.length > 0) {
+          root.sendDroppedFile(drop.urls[0])
+          drop.acceptProposedAction()
+        }
+      }
     }
   }
 
@@ -369,12 +442,29 @@ Panel {
           }
 
           Rectangle {
+            id: deviceCardRect
             width: parent.width
             implicitHeight: deviceCardCol.implicitHeight + Style.space(22)
             radius: 10
-            color: Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.05)
-            border.width: 1
-            border.color: Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.16)
+            color: cardDropArea.containsDrag
+              ? Qt.rgba(Commons.Color.accent.r, Commons.Color.accent.g, Commons.Color.accent.b, 0.14)
+              : Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.05)
+            border.width: cardDropArea.containsDrag ? 1.5 : 1
+            border.color: cardDropArea.containsDrag
+              ? Commons.Color.accent
+              : Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.16)
+
+            DropArea {
+              id: cardDropArea
+              anchors.fill: parent
+              enabled: root.bridgeActive && root.connectedClients > 0
+              onDropped: function(drop) {
+                if (drop.hasUrls && drop.urls.length > 0) {
+                  root.sendDroppedFile(drop.urls[0])
+                  drop.acceptProposedAction()
+                }
+              }
+            }
 
             Column {
               id: deviceCardCol
@@ -561,7 +651,11 @@ Panel {
                       text: (root.phoneBattery >= 0
                           ? (root.phoneBattery + "%" + (root.phoneCharging ? " ⚡" : ""))
                           : "Ready")
-                        + "  ·  " + (root.useTls ? "TLS" : "HTTP") + " · LAN"
+                        + (root.phoneNetworkType !== ""
+                          ? ("  ·  " + root.phoneNetworkType
+                            + (root.phoneSignalBars >= 0 ? (" " + root.formatSignalBars(root.phoneSignalBars)) : ""))
+                          : ("  ·  " + (root.useTls ? "TLS" : "HTTP") + " · LAN"))
+                        + (root.phoneHotspotActive ? " · Hotspot" : "")
                       textFormat: Text.PlainText
                       color: root.dim
                       font.family: root.fontFamily
@@ -602,6 +696,112 @@ Panel {
                   fontFamily: root.fontFamily
                   bordered: true
                   onClicked: root.sendClipboard()
+                }
+              }
+
+              // Continuity actions row: Reverse Handoff, Phone Mirroring, Instant Hotspot
+              Row {
+                width: parent.width
+                spacing: Style.space(6)
+
+                Button {
+                  width: (parent.width - Style.space(12)) / 3
+                  text: "Open URL"
+                  enabled: root.bridgeActive && root.connectedClients === 1 && root.phoneClientId !== ""
+                  foreground: root.foreground
+                  fontFamily: root.fontFamily
+                  bordered: true
+                  onClicked: root.handoffToPhone()
+                }
+
+                Button {
+                  width: (parent.width - Style.space(12)) / 3
+                  text: "Mirror"
+                  enabled: root.bridgeActive && root.connectedClients > 0
+                  foreground: root.foreground
+                  fontFamily: root.fontFamily
+                  bordered: true
+                  onClicked: root.mirrorPhone()
+                }
+
+                Button {
+                  width: (parent.width - Style.space(12)) / 3
+                  text: root.phoneHotspotActive ? "Hotspot ●" : "Hotspot"
+                  enabled: root.bridgeActive && root.connectedClients > 0
+                  foreground: root.phoneHotspotActive ? "#9ece6a" : root.foreground
+                  fontFamily: root.fontFamily
+                  bordered: true
+                  onClicked: root.triggerHotspot()
+                }
+              }
+
+              Text {
+                visible: cardDropArea.containsDrag
+                text: "Drop file or folder to AirDrop to " + (root.phoneName !== "" ? root.phoneName : "phone")
+                textFormat: Text.PlainText
+                color: Commons.Color.accent
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.caption
+                font.bold: true
+                horizontalAlignment: Text.AlignHCenter
+                width: parent.width
+              }
+
+              // Incoming / Active Phone Call Continuity Banner
+              Rectangle {
+                visible: root.activeCall !== null && root.activeCall !== undefined
+                width: parent.width
+                implicitHeight: callCol.implicitHeight + Style.space(16)
+                radius: 8
+                color: Qt.rgba(0.62, 0.81, 0.42, 0.10)
+                border.width: 1
+                border.color: Qt.rgba(0.62, 0.81, 0.42, 0.45)
+
+                Column {
+                  id: callCol
+                  anchors.left: parent.left
+                  anchors.right: parent.right
+                  anchors.top: parent.top
+                  anchors.margins: Style.space(8)
+                  spacing: Style.space(6)
+
+                  Text {
+                    text: (root.activeCall && String(root.activeCall.state || "") === "ringing" ? "Incoming Call · " : "Active Call · ")
+                      + (root.activeCall && String(root.activeCall.caller || "") !== "" ? String(root.activeCall.caller) : "Phone Call")
+                    textFormat: Text.PlainText
+                    color: "#9ece6a"
+                    font.family: root.fontFamily
+                    font.pixelSize: Style.font.caption
+                    font.bold: true
+                    elide: Text.ElideRight
+                    width: parent.width
+                  }
+
+                  Row {
+                    width: parent.width
+                    spacing: Style.space(6)
+
+                    Button {
+                      visible: root.activeCall && String(root.activeCall.state || "") === "ringing"
+                      width: (parent.width - Style.space(6)) / 2
+                      text: "Accept"
+                      foreground: "#9ece6a"
+                      fontFamily: root.fontFamily
+                      bordered: true
+                      onClicked: root.sendCallAction("accept")
+                    }
+
+                    Button {
+                      width: (root.activeCall && String(root.activeCall.state || "") === "ringing")
+                        ? (parent.width - Style.space(6)) / 2
+                        : parent.width
+                      text: (root.activeCall && String(root.activeCall.state || "") === "ringing") ? "Decline" : "End Call"
+                      foreground: "#f7768e"
+                      fontFamily: root.fontFamily
+                      bordered: true
+                      onClicked: root.sendCallAction("decline")
+                    }
+                  }
                 }
               }
 

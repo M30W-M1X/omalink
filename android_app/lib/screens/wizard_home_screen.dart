@@ -13,6 +13,7 @@ import '../widgets/spell_log_view.dart';
 import '../widgets/status_pill.dart';
 import 'arcane_deck_screen.dart';
 import 'continuity_screen.dart';
+import 'continuity_sketch_screen.dart';
 import 'desktop_screen.dart';
 import 'sessions_screen.dart';
 import 'spellbook_screen.dart';
@@ -193,6 +194,14 @@ class _WizardHomeScreenState extends State<WizardHomeScreen> {
     );
   }
 
+  void _openSketchStudio() {
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => ContinuitySketchScreen(client: widget.client),
+      ),
+    );
+  }
+
   void _openToolsMenu() {
     showModalBottomSheet<void>(
       context: context,
@@ -295,6 +304,16 @@ class _WizardHomeScreenState extends State<WizardHomeScreen> {
                   onTap: () {
                     Navigator.of(ctx).pop();
                     _openArcaneDeck();
+                  },
+                ),
+                _ToolMenuTile(
+                  icon: Icons.draw_rounded,
+                  accent: WizardColors.cyanArcane,
+                  title: 'Continuity Sketch & Doc Scanner',
+                  subtitle: 'Draw or scan PNGs straight to Omarchy Wayland clipboard',
+                  onTap: () {
+                    Navigator.of(ctx).pop();
+                    _openSketchStudio();
                   },
                 ),
               ],

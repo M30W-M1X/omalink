@@ -69,6 +69,7 @@ class WizardSettings {
     this.avatarStyle = 'classic',
     this.launcherIcon = 'classic',
     this.keepAliveBackground = true,
+    this.proximityAutoLock = false,
     this.savedHosts = const [],
   });
 
@@ -92,6 +93,7 @@ class WizardSettings {
   final String avatarStyle;
   final String launcherIcon;
   final bool keepAliveBackground;
+  final bool proximityAutoLock;
   final List<HostProfile> savedHosts;
 
   String get httpScheme => useTls ? 'https' : 'http';
@@ -102,6 +104,9 @@ class WizardSettings {
   String get terminalWsUrl => '$wsScheme://$host:$port/ws/terminal';
   String get desktopWsUrl => '$wsScheme://$host:$port/ws/desktop';
   String get audioWsUrl => '$wsScheme://$host:$port/ws/audio';
+  String get audioInWsUrl => '$wsScheme://$host:$port/ws/audio-in';
+  String get cameraWsUrl => '$wsScheme://$host:$port/ws/camera';
+  String get phoneMirrorWsUrl => '$wsScheme://$host:$port/ws/phone-mirror';
 
   WizardSettings copyWith({
     String? host,
@@ -124,6 +129,7 @@ class WizardSettings {
     String? avatarStyle,
     String? launcherIcon,
     bool? keepAliveBackground,
+    bool? proximityAutoLock,
     List<HostProfile>? savedHosts,
   }) {
     return WizardSettings(
@@ -147,6 +153,7 @@ class WizardSettings {
       avatarStyle: avatarStyle ?? this.avatarStyle,
       launcherIcon: launcherIcon ?? this.launcherIcon,
       keepAliveBackground: keepAliveBackground ?? this.keepAliveBackground,
+      proximityAutoLock: proximityAutoLock ?? this.proximityAutoLock,
       savedHosts: savedHosts ?? this.savedHosts,
     );
   }
@@ -173,6 +180,7 @@ class SettingsStore {
   static const _keyAvatarStyle = 'wizard_avatar_style';
   static const _keyLauncherIcon = 'wizard_launcher_icon';
   static const _keyKeepAlive = 'wizard_keep_alive_bg';
+  static const _keyProximityLock = 'wizard_proximity_auto_lock';
   static const _keySavedHosts = 'wizard_saved_hosts_json';
 
   Future<WizardSettings> load() async {
@@ -219,6 +227,7 @@ class SettingsStore {
       avatarStyle: prefs.getString(_keyAvatarStyle) ?? 'classic',
       launcherIcon: prefs.getString(_keyLauncherIcon) ?? 'classic',
       keepAliveBackground: prefs.getBool(_keyKeepAlive) ?? true,
+      proximityAutoLock: prefs.getBool(_keyProximityLock) ?? false,
       savedHosts: savedHosts,
     );
   }
@@ -254,5 +263,6 @@ class SettingsStore {
     await prefs.setString(_keyAvatarStyle, settings.avatarStyle);
     await prefs.setString(_keyLauncherIcon, settings.launcherIcon);
     await prefs.setBool(_keyKeepAlive, settings.keepAliveBackground);
+    await prefs.setBool(_keyProximityLock, settings.proximityAutoLock);
   }
 }

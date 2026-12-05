@@ -70,3 +70,61 @@ async def stream_desktop_audio_frames(
                 await asyncio.wait_for(proc.wait(), timeout=1.5)
             except asyncio.TimeoutError:
                 proc.kill()
+
+
+def is_audio_playback_available() -> bool:
+    env = omarchy_continuity.resolve_session_env()
+    return shutil.which("pw-play", path=env.get("PATH")) is not None
+
+
+class PipeWireAudioReceiver:
+    """AirPlay-style audio receiver piping 48 kHz stereo s16le PCM frames into `pw-play`."""
+
+    def __init__(self, sample_rate: int = SAMPLE_RATE, channels: int = CHANNELS) -> None:
+        self.sample_rate = sample_rate
+        self.channels = channels
+        self.proc: asyncio.subprocess.Process | None = None
+
+    async def start(self) -> bool:
+        env = omarchy_continuity.resolve_session_env()
+        pw_play = shutil.which("pw-play", path=env.get("PATH"))
+        if not pw_play:
+            return False
+        self.proc = await asyncio.create_subprocess_exec(
+            pw_play,
+            f"--rate={self.sample_rate}",
+            f"--channels={self.channels}",
+            "--format=s16",
+            "-",
+            stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.DEVNULL,
+            stderr=asyncio.subprocess.DEVNULL,
+            env=env,
+        )
+        return True
+
+    async def write_pcm(self, chunk: bytes) -> bool:
+        if not self.proc or not self.proc.stdin or self.proc.returncode is not None:
+            return False
+        try:
+            self.proc.stdin.write(chunk)
+            await self.proc.stdin.drain()
+            return True
+        except (BrokenPipeError, ConnectionResetError, OSError):
+            return False
+
+    async def close(self) -> None:
+        if not self.proc:
+            return
+        try:
+            if self.proc.stdin:
+                self.proc.stdin.close()
+        except Exception:
+            pass
+        if self.proc.returncode is None:
+            self.proc.terminate()
+            try:
+                await asyncio.wait_for(self.proc.wait(), timeout=1.5)
+            except asyncio.TimeoutError:
+                self.proc.kill()
+        self.proc = None

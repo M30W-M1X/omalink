@@ -1392,6 +1392,214 @@ class BridgeTests(unittest.TestCase):
 
         asyncio.run(run_feature_checks())
 
+    def test_v390_apple_continuity_suite(self) -> None:
+        import subprocess
+        import urllib.error
+        import urllib.request
+        import zipfile
+        import omarchy_continuity
+        import omarchy_desktop
+
+        async def run_continuity_checks() -> None:
+            tok = generate_pairing_token()
+            bridge = OmarchyWizardBridge(host="127.0.0.1", port=0, token=tok)
+            await bridge.start()
+            port = bridge.bound_port
+            try:
+                class DummyPhone:
+                    def __init__(self, cid: str = "phone-cont-1") -> None:
+                        self.client_id = cid
+                        self.device_name = "Pixel 9 Pro"
+                        self.proximity_auto_lock = False
+                        self.closed = False
+                        self.sent: list[dict] = []
+
+                    async def send_json(self, msg: dict) -> None:
+                        self.sent.append(msg)
+
+                phone = DummyPhone()
+                bridge.ws_clients = {phone}  # type: ignore[assignment]
+
+                with tempfile.TemporaryDirectory() as tmpdir:
+                    root = Path(tmpdir)
+                    outside_secret = root / "outside_secret.txt"
+                    outside_secret.write_text("TOP SECRET", encoding="utf-8")
+
+                    drop_dir = root / "project_bundle"
+                    drop_dir.mkdir()
+                    (drop_dir / "readme.md").write_text("# Hello AirDrop\n", encoding="utf-8")
+                    os.symlink(outside_secret, drop_dir / "sneaky_link.txt")
+
+                    with mock.patch("omarchy_files.Path.home", return_value=root):
+                        # 1a. Direct symlink AirDrop must be rejected (403 Forbidden)
+                        code_sym, _ = await asyncio.to_thread(
+                            _http_json,
+                            f"http://127.0.0.1:{port}/api/continuity/push-file",
+                            "POST",
+                            tok,
+                            {"path": str(drop_dir / "sneaky_link.txt"), "target_client_id": phone.client_id},
+                        )
+                        self.assertEqual(code_sym, 403)
+
+                        # 1b. Folder AirDrop auto-zips regular files while skipping symlinks
+                        code_zip, zip_res = await asyncio.to_thread(
+                            _http_json,
+                            f"http://127.0.0.1:{port}/api/continuity/push-file",
+                            "POST",
+                            tok,
+                            {"path": str(drop_dir), "target_client_id": phone.client_id},
+                        )
+                        self.assertEqual(code_zip, 200)
+                        self.assertTrue(zip_res["ok"])
+                        self.assertEqual(zip_res["offer"]["name"], "project_bundle.zip")
+                        offered_path = phone.sent[-1]["data"]["path"]
+                        with zipfile.ZipFile(offered_path, "r") as zf:
+                            names = zf.namelist()
+                            self.assertIn("readme.md", names)
+                            self.assertNotIn("sneaky_link.txt", names)
+
+                # 2. Reverse Handoff (Desktop -> Phone) scheme allowlist & target_client_id scoping
+                code_bad_scheme, _ = await asyncio.to_thread(
+                    _http_json,
+                    f"http://127.0.0.1:{port}/api/continuity/push-handoff",
+                    "POST",
+                    tok,
+                    {"url": "javascript:alert(1)", "target_client_id": phone.client_id},
+                )
+                self.assertEqual(code_bad_scheme, 400)
+
+                code_mismatch, _ = await asyncio.to_thread(
+                    _http_json,
+                    f"http://127.0.0.1:{port}/api/continuity/push-handoff",
+                    "POST",
+                    tok,
+                    {"url": "https://omarchy.org", "target_client_id": "wrong-client"},
+                )
+                self.assertEqual(code_mismatch, 409)
+
+                code_ho, ho_res = await asyncio.to_thread(
+                    _http_json,
+                    f"http://127.0.0.1:{port}/api/continuity/push-handoff",
+                    "POST",
+                    tok,
+                    {"url": "https://omarchy.org/docs", "target_client_id": phone.client_id},
+                )
+                self.assertEqual(code_ho, 200)
+                self.assertTrue(ho_res["ok"])
+                self.assertEqual(phone.sent[-1]["type"], "continuity.handoff_to_phone")
+                self.assertEqual(phone.sent[-1]["data"]["url"], "https://omarchy.org/docs")
+
+                # 3. Call Control lifecycle (ringing -> accept -> decline)
+                with mock.patch("omarchy_continuity.shutil.which", return_value=None):
+                    omarchy_continuity.send_desktop_notification_sync(
+                        title="Incoming Call",
+                        body="Mobile",
+                        category="call",
+                        caller="Alice",
+                    )
+                self.assertEqual(omarchy_continuity.get_active_call_state()["state"], "ringing")
+
+                code_ans, ans_res = await asyncio.to_thread(
+                    _http_json,
+                    f"http://127.0.0.1:{port}/api/continuity/call-action",
+                    "POST",
+                    tok,
+                    {"action": "accept"},
+                )
+                self.assertEqual(code_ans, 200)
+                self.assertTrue(ans_res["ok"])
+                self.assertEqual(phone.sent[-1]["type"], "phone.call_action")
+                self.assertEqual(phone.sent[-1]["data"]["action"], "accept")
+                self.assertEqual(omarchy_continuity.get_active_call_state()["state"], "active")
+
+                code_end, _ = await asyncio.to_thread(
+                    _http_json,
+                    f"http://127.0.0.1:{port}/api/continuity/call-action",
+                    "POST",
+                    tok,
+                    {"action": "decline"},
+                )
+                self.assertEqual(code_end, 200)
+                self.assertIsNone(omarchy_continuity.get_active_call_state())
+
+                # 4. Cellular status + Personal Hotspot trigger
+                code_dev, _ = await asyncio.to_thread(
+                    _http_json,
+                    f"http://127.0.0.1:{port}/api/continuity/device",
+                    "POST",
+                    tok,
+                    {
+                        "name": "Pixel 9 Pro",
+                        "battery": 88,
+                        "charging": False,
+                        "network_type": "5G",
+                        "signal_bars": 4,
+                        "hotspot_active": True,
+                    },
+                )
+                self.assertEqual(code_dev, 200)
+                code_st, st_res = await asyncio.to_thread(
+                    _http_json, f"http://127.0.0.1:{port}/api/status", "GET", tok
+                )
+                self.assertEqual(code_st, 200)
+                self.assertEqual(st_res["phone"]["network_type"], "5G")
+                self.assertEqual(st_res["phone"]["signal_bars"], 4)
+                self.assertTrue(st_res["phone"]["hotspot_active"])
+
+                code_hs, _ = await asyncio.to_thread(
+                    _http_json,
+                    f"http://127.0.0.1:{port}/api/continuity/hotspot",
+                    "POST",
+                    tok,
+                    {"enable": True},
+                )
+                self.assertEqual(code_hs, 200)
+                self.assertEqual(phone.sent[-1]["type"], "phone.hotspot_request")
+
+                # 5. Sidecar headless Hyprland output create/remove
+                hypr_calls: list[list[str]] = []
+
+                def fake_hypr_run(cmd: list[str], **_kw: object) -> subprocess.CompletedProcess[str]:
+                    hypr_calls.append(list(cmd))
+                    if cmd[:2] == ["hyprctl", "monitors"]:
+                        return subprocess.CompletedProcess(cmd, 0, "[]", "")
+                    return subprocess.CompletedProcess(cmd, 0, "ok", "")
+
+                with mock.patch("omarchy_desktop.shutil.which", return_value="/usr/bin/hyprctl"):
+                    with mock.patch("omarchy_desktop.subprocess.run", side_effect=fake_hypr_run):
+                        sc_on = omarchy_desktop.set_sidecar_display_sync(True, 1280, 800)
+                        self.assertTrue(sc_on["ok"])
+                        self.assertTrue(sc_on["enabled"])
+                        self.assertTrue(
+                            any(c[1:4] == ["output", "create", "headless"] for c in hypr_calls)
+                        )
+
+                # 6. Loopback Phone Mirror viewer nonce gate
+                bridge.mirror_viewer_nonce = "secret-viewer-nonce-123"
+                with self.assertRaises(urllib.error.HTTPError) as bad_viewer:
+                    await asyncio.to_thread(
+                        urllib.request.urlopen,
+                        f"http://127.0.0.1:{port}/phone-mirror?v=wrong",
+                        timeout=2.0,
+                    )
+                self.assertEqual(bad_viewer.exception.code, 403)
+
+                def _fetch_viewer() -> tuple[int, str]:
+                    with urllib.request.urlopen(
+                        f"http://127.0.0.1:{port}/phone-mirror?v=secret-viewer-nonce-123",
+                        timeout=2.0,
+                    ) as resp:
+                        return resp.status, resp.read().decode("utf-8")
+
+                v_status, v_html = await asyncio.to_thread(_fetch_viewer)
+                self.assertEqual(v_status, 200)
+                self.assertIn("OmaLink Phone Mirror", v_html)
+            finally:
+                bridge.ws_clients.clear()
+                await bridge.stop()
+
+        asyncio.run(run_continuity_checks())
+
 
 if __name__ == "__main__":
     unittest.main()

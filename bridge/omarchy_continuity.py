@@ -23,10 +23,21 @@ _MAX_HISTORY = 50
 _RECENT_NOTIFICATIONS: list[dict[str, Any]] = []
 _RECENT_HANDOFFS: list[dict[str, Any]] = []
 _PAUSED_MEDIA_BUS: str = ""
+_ACTIVE_CALL: dict[str, Any] = {
+    "active": False,
+    "caller": "",
+    "state": "idle",
+    "updated_at": "",
+}
+_LATEST_PHONE_CAMERA_JPEG: bytes = b""
+_LATEST_PHONE_MIRROR_JPEG: bytes = b""
 _PHONE_DEVICE: dict[str, Any] = {
     "name": "",
     "battery": None,
     "charging": False,
+    "network_type": "",
+    "signal_bars": None,
+    "hotspot_active": False,
     "client_id": "",
     "updated_at": "",
 }
@@ -220,6 +231,9 @@ def handle_call_media_pause_sync(call_state: str, auto_pause: bool = True) -> di
         return {"ok": True, "action": "disabled"}
 
     if state in {"ringing", "offhook", "incoming", "active"}:
+        if state in {"offhook", "active"} and _ACTIVE_CALL.get("active"):
+            _ACTIVE_CALL["state"] = "active"
+            _ACTIVE_CALL["updated_at"] = _utc_now()
         try:
             primary, _ = omarchy_control._read_media_players()
         except Exception:
@@ -232,6 +246,12 @@ def handle_call_media_pause_sync(call_state: str, auto_pause: bool = True) -> di
                 _PAUSED_MEDIA_BUS = bus
             return {"ok": ok, "action": "paused", "bus_name": bus, "message": msg}
         return {"ok": True, "action": "noop"}
+
+    if state in {"idle", "ended", "disconnected"}:
+        _ACTIVE_CALL["active"] = False
+        _ACTIVE_CALL["caller"] = ""
+        _ACTIVE_CALL["state"] = "idle"
+        _ACTIVE_CALL["updated_at"] = _utc_now()
 
     if state in {"idle", "ended", "disconnected"} and _PAUSED_MEDIA_BUS:
         bus = _PAUSED_MEDIA_BUS
@@ -321,6 +341,10 @@ def send_desktop_notification_sync(
     media_pause_result: dict[str, Any] = {}
     if norm_cat == "call":
         effective_call_state = call_state.strip().lower() or "ringing"
+        _ACTIVE_CALL["active"] = effective_call_state in {"ringing", "incoming", "offhook", "active"}
+        _ACTIVE_CALL["caller"] = (caller.strip() or display_title)[:64]
+        _ACTIVE_CALL["state"] = effective_call_state
+        _ACTIVE_CALL["updated_at"] = _utc_now()
         media_pause_result = handle_call_media_pause_sync(effective_call_state, auto_pause=auto_pause_media)
 
     entry = {
@@ -375,6 +399,9 @@ def update_phone_device_state(
     name: str = "",
     battery: int | None = None,
     charging: bool = False,
+    network_type: str | None = None,
+    signal_bars: int | None = None,
+    hotspot_active: bool | None = None,
     client_id: str | None = None,
 ) -> dict[str, Any]:
     clean_name = name.strip()[:48]
@@ -385,6 +412,12 @@ def update_phone_device_state(
     if battery is not None:
         _PHONE_DEVICE["battery"] = max(0, min(100, int(battery)))
     _PHONE_DEVICE["charging"] = bool(charging)
+    if network_type is not None:
+        _PHONE_DEVICE["network_type"] = network_type.strip()[:16]
+    if signal_bars is not None:
+        _PHONE_DEVICE["signal_bars"] = max(0, min(4, int(signal_bars)))
+    if hotspot_active is not None:
+        _PHONE_DEVICE["hotspot_active"] = bool(hotspot_active)
     if client_id is not None:
         _PHONE_DEVICE["client_id"] = client_id.strip()[:64]
     _PHONE_DEVICE["updated_at"] = _utc_now()
@@ -405,6 +438,84 @@ def update_phone_device_state(
 def get_phone_device_state() -> dict[str, Any]:
     _load_persisted_phone_state()
     return dict(_PHONE_DEVICE)
+
+
+def get_active_call_state() -> dict[str, Any] | None:
+    if not _ACTIVE_CALL.get("active"):
+        return None
+    return dict(_ACTIVE_CALL)
+
+
+def set_latest_camera_jpeg(frame: bytes) -> None:
+    global _LATEST_PHONE_CAMERA_JPEG
+    if len(frame) <= 2 * 1024 * 1024:
+        _LATEST_PHONE_CAMERA_JPEG = frame
+
+
+def get_latest_camera_jpeg() -> bytes:
+    return _LATEST_PHONE_CAMERA_JPEG
+
+
+def set_latest_phone_mirror_jpeg(frame: bytes) -> None:
+    global _LATEST_PHONE_MIRROR_JPEG
+    if len(frame) <= 2 * 1024 * 1024:
+        _LATEST_PHONE_MIRROR_JPEG = frame
+
+
+def get_latest_phone_mirror_jpeg() -> bytes:
+    return _LATEST_PHONE_MIRROR_JPEG
+
+
+def detect_desktop_handoff_target_sync(explicit_url: str = "") -> dict[str, Any]:
+    """Resolve an explicit or clipboard URI (`https`, `http`, `spotify`, `mailto`) for Reverse Handoff."""
+    candidate = explicit_url.strip()
+    if not candidate:
+        clip = get_clipboard_sync(max_chars=4096)
+        candidate = extract_first_url(str(clip.get("text", ""))) or ""
+    if not candidate:
+        return {"ok": False, "error": "Copy a URL on desktop first or pass an explicit URL"}
+    lower = candidate.lower()
+    if not lower.startswith(("https://", "http://", "spotify:", "mailto:")):
+        return {"ok": False, "error": "Unsupported URI scheme for Reverse Handoff"}
+    win_title = ""
+    env = resolve_session_env()
+    hyprctl = shutil.which("hyprctl", path=env.get("PATH"))
+    if hyprctl:
+        try:
+            res = subprocess.run([hyprctl, "activewindow", "-j"], capture_output=True, text=True, timeout=1.5, env=env)
+            if res.returncode == 0 and res.stdout.strip():
+                win = json.loads(res.stdout)
+                if isinstance(win, dict):
+                    win_title = str(win.get("title", "")).strip()[:80]
+        except Exception:
+            pass
+    return {"ok": True, "url": candidate[:2048], "title": win_title or candidate[:80]}
+
+
+def launch_phone_mirror_window_sync(viewer_url: str, phone_ip: str = "") -> dict[str, Any]:
+    """Launch scrcpy if available, otherwise open the live OmaLink Phone Mirror viewer window."""
+    env = resolve_session_env()
+    path_str = env.get("PATH", "")
+    scrcpy_bin = shutil.which("scrcpy", path=path_str)
+    adb_bin = shutil.which("adb", path=path_str)
+    if scrcpy_bin and adb_bin:
+        try:
+            devs = subprocess.run([adb_bin, "devices"], capture_output=True, text=True, timeout=2.0, env=env)
+            has_dev = any(
+                ln.strip().endswith("\tdevice")
+                for ln in devs.stdout.splitlines()[1:]
+            )
+            if has_dev and _spawn_detached([scrcpy_bin, "--window-title=OmaLink Phone Mirror"], env):
+                return {"ok": True, "mode": "scrcpy", "message": "Launched scrcpy Phone Mirror"}
+        except Exception:
+            pass
+    for bin_name in ("omarchy-launch-webapp", "xdg-open"):
+        resolved = shutil.which(bin_name, path=path_str)
+        if resolved:
+            cmd = [resolved, viewer_url] if bin_name == "omarchy-launch-webapp" else [resolved, "--", viewer_url]
+            if _spawn_detached(cmd, env):
+                return {"ok": True, "mode": "web", "url": viewer_url, "message": "Opened OmaLink Phone Mirror window"}
+    return {"ok": False, "error": "No desktop launcher found for Phone Mirror"}
 
 
 def latest_replyable_notification() -> dict[str, Any] | None:
@@ -740,6 +851,7 @@ async def read_continuity_state() -> dict[str, Any]:
         "clipboard_history": history,
         "apps": apps,
         "phone": get_phone_device_state(),
+        "active_call": get_active_call_state(),
         "replyable_notification": latest_replyable_notification(),
         "otp_notification": latest_otp_notification(),
         "recent_notifications": list(_RECENT_NOTIFICATIONS[:20]),

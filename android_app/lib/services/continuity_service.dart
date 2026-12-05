@@ -52,11 +52,17 @@ class PhoneDeviceStatus {
     required this.name,
     required this.battery,
     required this.charging,
+    this.networkType = '',
+    this.signalBars = -1,
+    this.hotspotActive = false,
   });
 
   final String name;
   final int battery;
   final bool charging;
+  final String networkType;
+  final int signalBars;
+  final bool hotspotActive;
 }
 
 class ContinuityService {
@@ -130,6 +136,9 @@ class ContinuityService {
         name: raw['name']?.toString() ?? 'Phone',
         battery: (raw['battery'] as num?)?.toInt() ?? -1,
         charging: raw['charging'] == true,
+        networkType: raw['network_type']?.toString() ?? '',
+        signalBars: (raw['signal_bars'] as num?)?.toInt() ?? -1,
+        hotspotActive: raw['hotspot_active'] == true,
       );
     } catch (_) {
       return null;
@@ -288,6 +297,109 @@ class ContinuityService {
   }
 
   void Function(double dx, double dy)? _gyroHandler;
+  void Function(Uint8List pcmBytes)? _micPcmHandler;
+  void Function(Uint8List jpegBytes)? _cameraJpegHandler;
+
+  Future<bool> openExternalUri(String url) async {
+    if (!Platform.isAndroid || url.trim().isEmpty) return false;
+    try {
+      final ok = await _method.invokeMethod<bool>('openExternalUri', {
+        'url': url.trim(),
+      });
+      return ok ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<bool> handleCallAction(String action, {String number = ''}) async {
+    if (!Platform.isAndroid || action.trim().isEmpty) return false;
+    try {
+      final ok = await _method.invokeMethod<bool>('handleCallAction', {
+        'action': action.trim(),
+        if (number.trim().isNotEmpty) 'number': number.trim(),
+      });
+      return ok ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<bool> openHotspotSettings() async {
+    if (!Platform.isAndroid) return false;
+    try {
+      final ok = await _method.invokeMethod<bool>('openHotspotSettings');
+      return ok ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<String?> captureDocumentPngBase64() async {
+    if (!Platform.isAndroid) return null;
+    try {
+      final res = await _method.invokeMethod<String>('captureDocumentPngBase64');
+      return (res != null && res.isNotEmpty) ? res : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<bool> startMicAudioCapture(void Function(Uint8List pcmBytes) onPcmChunk) async {
+    _micPcmHandler = onPcmChunk;
+    if (!Platform.isAndroid) return false;
+    try {
+      final ok = await _method.invokeMethod<bool>('startMicAudioCapture');
+      if (ok != true) _micPcmHandler = null;
+      return ok ?? false;
+    } catch (_) {
+      _micPcmHandler = null;
+      return false;
+    }
+  }
+
+  Future<void> stopMicAudioCapture() async {
+    _micPcmHandler = null;
+    if (!Platform.isAndroid) return;
+    try {
+      await _method.invokeMethod<void>('stopMicAudioCapture');
+    } catch (_) {}
+  }
+
+  Future<bool> startContinuityCamera(
+    void Function(Uint8List jpegBytes) onJpegFrame, {
+    String lens = 'back',
+  }) async {
+    _cameraJpegHandler = onJpegFrame;
+    if (!Platform.isAndroid) return false;
+    try {
+      final ok = await _method.invokeMethod<bool>('startContinuityCamera', {
+        'lens': lens,
+      });
+      if (ok != true) _cameraJpegHandler = null;
+      return ok ?? false;
+    } catch (_) {
+      _cameraJpegHandler = null;
+      return false;
+    }
+  }
+
+  Future<void> stopContinuityCamera() async {
+    _cameraJpegHandler = null;
+    if (!Platform.isAndroid) return;
+    try {
+      await _method.invokeMethod<void>('stopContinuityCamera');
+    } catch (_) {}
+  }
+
+  Future<Uint8List?> captureWindowJpeg() async {
+    if (!Platform.isAndroid) return null;
+    try {
+      return await _method.invokeMethod<Uint8List>('captureWindowJpeg');
+    } catch (_) {
+      return null;
+    }
+  }
 
   Future<bool> startGyroPointer(void Function(double dx, double dy) onDelta) async {
     _gyroHandler = onDelta;
@@ -437,6 +549,16 @@ class ContinuityService {
             final dx = (map['dx'] as num?)?.toDouble() ?? 0.0;
             final dy = (map['dy'] as num?)?.toDouble() ?? 0.0;
             _gyroHandler?.call(dx, dy);
+          } else if (ev == 'mic_pcm') {
+            final rawBytes = map['bytes'];
+            if (rawBytes is Uint8List && rawBytes.isNotEmpty) {
+              _micPcmHandler?.call(rawBytes);
+            }
+          } else if (ev == 'camera_jpeg') {
+            final rawBytes = map['bytes'];
+            if (rawBytes is Uint8List && rawBytes.isNotEmpty) {
+              _cameraJpegHandler?.call(rawBytes);
+            }
           }
         },
         onError: (_) {},

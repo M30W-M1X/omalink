@@ -90,11 +90,9 @@ def build_local_ssl_context() -> ssl.SSLContext | None:
 
 def detect_lan_ip() -> str:
     try:
-        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        sock.connect(("8.8.8.8", 80))
-        ip = sock.getsockname()[0]
-        sock.close()
-        return ip
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+            sock.connect(("8.8.8.8", 80))
+            return sock.getsockname()[0]
     except OSError:
         return "127.0.0.1"
 
@@ -385,6 +383,7 @@ def get_status(port: int) -> dict:
                 })
 
     phone = status_data.get("phone") if (status_data and isinstance(status_data.get("phone"), dict)) else {}
+    active_call = status_data.get("active_call") if status_data else None
     replyable = status_data.get("replyable_notification") if status_data else None
     otp_notif = status_data.get("otp_notification") if status_data else None
     tls_fp = str(status_data.get("tls_fingerprint", "") or read_cert_fingerprint()) if status_data else ""
@@ -413,6 +412,10 @@ def get_status(port: int) -> dict:
         "phoneClientId": str(phone.get("client_id", ""))[:64],
         "phoneBattery": phone.get("battery"),
         "phoneCharging": bool(phone.get("charging", False)),
+        "phoneNetworkType": str(phone.get("network_type", ""))[:16],
+        "phoneSignalBars": phone.get("signal_bars"),
+        "phoneHotspotActive": bool(phone.get("hotspot_active", False)),
+        "activeCall": active_call if isinstance(active_call, dict) else None,
         "replyable": replyable if isinstance(replyable, dict) else None,
         "otpNotification": otp_notif if isinstance(otp_notif, dict) else None,
         "recentTasks": tasks,
@@ -467,6 +470,10 @@ def main() -> None:
     parser.add_argument("--ring", action="store_true")
     parser.add_argument("--send-clip", action="store_true")
     parser.add_argument("--send-file", default="")
+    parser.add_argument("--handoff-to-phone", action="store_true")
+    parser.add_argument("--call-action", choices=["accept", "decline"], default=None)
+    parser.add_argument("--hotspot", action="store_true")
+    parser.add_argument("--mirror-phone", action="store_true")
     parser.add_argument("--approve-prompt", default="")
     parser.add_argument("--target-client-id", default="")
     parser.add_argument("--target-device", default="")
@@ -481,6 +488,57 @@ def main() -> None:
             args.port, "/api/continuity/ring", token, method="POST", payload={"duration": 12}, timeout=2.0
         )
         print(json.dumps({"action": "ring", "ok": bool(res and res.get("ok"))}))
+        return
+
+    if args.handoff_to_phone:
+        if not args.target_client_id.strip():
+            print(json.dumps({"action": "handoff", "ok": False}))
+            return
+        res, _ = _local_request(
+            args.port,
+            "/api/continuity/push-handoff",
+            token,
+            method="POST",
+            payload={"target_client_id": args.target_client_id.strip()},
+            timeout=2.5,
+        )
+        print(json.dumps({"action": "handoff", "ok": bool(res and res.get("ok"))}))
+        return
+
+    if args.call_action:
+        res, _ = _local_request(
+            args.port,
+            "/api/continuity/call-action",
+            token,
+            method="POST",
+            payload={"action": args.call_action},
+            timeout=2.0,
+        )
+        print(json.dumps({"action": "call", "callAction": args.call_action, "ok": bool(res and res.get("ok"))}))
+        return
+
+    if args.hotspot:
+        res, _ = _local_request(
+            args.port,
+            "/api/continuity/hotspot",
+            token,
+            method="POST",
+            payload={"enable": True},
+            timeout=2.0,
+        )
+        print(json.dumps({"action": "hotspot", "ok": bool(res and res.get("ok"))}))
+        return
+
+    if args.mirror_phone:
+        res, _ = _local_request(
+            args.port,
+            "/api/continuity/mirror-phone",
+            token,
+            method="POST",
+            payload={},
+            timeout=3.0,
+        )
+        print(json.dumps({"action": "mirror_phone", "ok": bool(res and res.get("ok"))}))
         return
 
     if args.send_clip:
@@ -572,7 +630,7 @@ def main() -> None:
         sys.exit(0 if approved else 1)
 
     if args.send_file:
-        payload = {"path": str(Path(args.send_file).expanduser().resolve())}
+        payload = {"path": os.path.abspath(os.path.expanduser(args.send_file))}
         if args.target_client_id.strip():
             payload["target_client_id"] = args.target_client_id.strip()
         res, _ = _local_request(

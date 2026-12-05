@@ -4,7 +4,9 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../services/bridge_client.dart';
+import '../services/continuity_service.dart';
 import '../theme/wizard_theme.dart';
+import 'continuity_sketch_screen.dart';
 
 class ContinuityScreen extends StatefulWidget {
   const ContinuityScreen({
@@ -21,6 +23,7 @@ class ContinuityScreen extends StatefulWidget {
 class _ContinuityScreenState extends State<ContinuityScreen>
     with WidgetsBindingObserver {
   final TextEditingController _handoffController = TextEditingController();
+  final TextEditingController _dialController = TextEditingController();
 
   @override
   void initState() {
@@ -40,6 +43,7 @@ class _ContinuityScreenState extends State<ContinuityScreen>
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _handoffController.dispose();
+    _dialController.dispose();
     super.dispose();
   }
 
@@ -531,6 +535,190 @@ class _ContinuityScreenState extends State<ContinuityScreen>
                                   client.handoffToOmarchy(app: app['id']?.toString() ?? ''),
                                 ),
                               ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+              const SizedBox(height: 12),
+
+              // Continuity Studio: Sketch, Doc Scan, Camera, Phone Mirroring, AirPlay & Hotspot
+              Card(
+                child: Padding(
+                  padding: const EdgeInsets.all(14),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'CONTINUITY STUDIO (SKETCH · CAMERA · MIRROR · AIRPLAY)',
+                        style: TextStyle(
+                          color: WizardColors.textMuted,
+                          fontSize: 11,
+                          fontWeight: FontWeight.w700,
+                          letterSpacing: 1.0,
+                        ),
+                      ),
+                      const SizedBox(height: 6),
+                      Text(
+                        'Draw or scan PNGs straight to your Omarchy clipboard, stream your phone camera/screen, or cast 48 kHz audio to PipeWire speakers.',
+                        style: TextStyle(color: WizardColors.textMuted, fontSize: 12),
+                      ),
+                      const SizedBox(height: 10),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: FilledButton.icon(
+                              onPressed: () {
+                                Navigator.of(context).push(
+                                  MaterialPageRoute<void>(
+                                    builder: (_) => ContinuitySketchScreen(client: client),
+                                  ),
+                                );
+                              },
+                              style: FilledButton.styleFrom(
+                                backgroundColor: WizardColors.violetArcane,
+                                foregroundColor: WizardColors.obsidian,
+                              ),
+                              icon: const Icon(Icons.draw_rounded, size: 18),
+                              label: const Text('Sketch Pad'),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: OutlinedButton.icon(
+                              onPressed: () => unawaited(client.scanDocumentToOmarchyClipboard()),
+                              icon: const Icon(Icons.document_scanner_outlined, size: 18),
+                              label: const Text('Scan Doc → PC'),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 8),
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 8,
+                        children: [
+                          FilterChip(
+                            selected: client.cameraStreaming,
+                            selectedColor: WizardColors.emeraldSage.withValues(alpha: 0.22),
+                            avatar: Icon(
+                              Icons.videocam_rounded,
+                              size: 16,
+                              color: client.cameraStreaming
+                                  ? WizardColors.emeraldSage
+                                  : WizardColors.cyanArcane,
+                            ),
+                            label: Text(
+                              client.cameraStreaming
+                                  ? 'Webcam Live (${client.cameraLens})'
+                                  : 'Continuity Camera',
+                            ),
+                            onSelected: (_) => unawaited(client.toggleContinuityCamera()),
+                          ),
+                          ActionChip(
+                            avatar: Icon(
+                              Icons.cameraswitch_rounded,
+                              size: 16,
+                              color: WizardColors.textMuted,
+                            ),
+                            label: Text(
+                              client.cameraLens == 'back' ? 'Lens: Back' : 'Lens: Front',
+                            ),
+                            onPressed: () async {
+                              final nextLens = client.cameraLens == 'back' ? 'front' : 'back';
+                              if (client.cameraStreaming) {
+                                await client.stopContinuityCameraStream();
+                              }
+                              unawaited(client.toggleContinuityCamera(lens: nextLens));
+                            },
+                          ),
+                          FilterChip(
+                            selected: client.phoneMirrorStreaming,
+                            selectedColor: WizardColors.cyanArcane.withValues(alpha: 0.22),
+                            avatar: Icon(
+                              Icons.screen_share_rounded,
+                              size: 16,
+                              color: client.phoneMirrorStreaming
+                                  ? WizardColors.cyanArcane
+                                  : WizardColors.violetArcane,
+                            ),
+                            label: Text(
+                              client.phoneMirrorStreaming
+                                  ? 'Mirroring Screen'
+                                  : 'Mirror Phone to PC',
+                            ),
+                            onSelected: (_) => unawaited(client.togglePhoneMirrorStream()),
+                          ),
+                          FilterChip(
+                            selected: client.airplayStreaming,
+                            selectedColor: WizardColors.goldStarlight.withValues(alpha: 0.24),
+                            avatar: Icon(
+                              Icons.speaker_group_rounded,
+                              size: 16,
+                              color: client.airplayStreaming
+                                  ? WizardColors.goldStarlight
+                                  : WizardColors.emeraldSage,
+                            ),
+                            label: Text(
+                              client.airplayStreaming
+                                  ? 'AirPlay Live (PC)'
+                                  : 'Cast Audio to PC',
+                            ),
+                            onSelected: (_) => unawaited(client.toggleAirPlayToDesktop()),
+                          ),
+                          ActionChip(
+                            avatar: Icon(
+                              Icons.wifi_tethering_rounded,
+                              size: 16,
+                              color: WizardColors.goldStarlight,
+                            ),
+                            label: const Text('Personal Hotspot'),
+                            onPressed: () => unawaited(
+                              ContinuityService.instance.openHotspotSettings(),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 10),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: TextField(
+                              controller: _dialController,
+                              keyboardType: TextInputType.phone,
+                              style: TextStyle(color: WizardColors.textPrimary, fontSize: 13),
+                              decoration: InputDecoration(
+                                hintText: 'Quick dial phone number...',
+                                hintStyle: TextStyle(color: WizardColors.textMuted),
+                                isDense: true,
+                                filled: true,
+                                fillColor: WizardColors.obsidian,
+                                border: OutlineInputBorder(
+                                  borderRadius: BorderRadius.circular(10),
+                                  borderSide: BorderSide.none,
+                                ),
+                              ),
+                              onSubmitted: (val) {
+                                if (val.trim().isNotEmpty) {
+                                  unawaited(client.dialNumberOnPhone(val));
+                                  _dialController.clear();
+                                }
+                              },
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          OutlinedButton.icon(
+                            onPressed: () {
+                              final val = _dialController.text.trim();
+                              if (val.isNotEmpty) {
+                                unawaited(client.dialNumberOnPhone(val));
+                                _dialController.clear();
+                              }
+                            },
+                            icon: Icon(Icons.call_outlined, size: 16, color: WizardColors.emeraldSage),
+                            label: const Text('Dial'),
+                          ),
                         ],
                       ),
                     ],

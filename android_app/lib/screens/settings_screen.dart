@@ -559,6 +559,23 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     value: widget.client.settings.keepAliveBackground,
                     onChanged: (val) => widget.client.setKeepAliveBackground(val),
                   ),
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: Text(
+                      'Proximity Auto-Lock & Biometric Unlock',
+                      style: TextStyle(
+                        color: WizardColors.textPrimary,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    subtitle: Text(
+                      'Auto-locks your Omarchy desktop when your phone leaves LAN range and prompts Biometric Unlock when you return.',
+                      style: TextStyle(color: WizardColors.textMuted, fontSize: 12),
+                    ),
+                    activeThumbColor: WizardColors.emeraldSage,
+                    value: widget.client.settings.proximityAutoLock,
+                    onChanged: (val) => widget.client.updateProximityAutoLock(val),
+                  ),
                   const SizedBox(height: 4),
                   SizedBox(
                     width: double.infinity,

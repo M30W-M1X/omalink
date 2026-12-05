@@ -10,6 +10,7 @@ import subprocess
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+import zipfile
 
 
 MAX_READ_BYTES = 131_072
@@ -370,6 +371,42 @@ def search_files_sync(raw_root: str | None, query: str, limit: int = 25) -> dict
 
 async def search_files(raw_root: str | None, query: str, limit: int = 25) -> dict[str, Any]:
     return await asyncio.to_thread(search_files_sync, raw_root, query, limit)
+
+
+def prepare_airdrop_target_sync(raw_path: str) -> Path:
+    """Validate an AirDrop file or auto-zip a non-symlink directory (skipping symlinks, capped at 40 MB)."""
+    entry = _resolve_entry_no_follow(raw_path)
+    if entry.is_symlink():
+        raise PermissionError("Refusing to AirDrop symlink")
+    resolved = _resolve_existing_path(raw_path)
+    if resolved.is_file():
+        if resolved.stat().st_size > MAX_TRANSFER_BYTES:
+            raise ValueError("File exceeds 40 MB AirDrop limit")
+        return resolved
+    if not resolved.is_dir():
+        raise FileNotFoundError("AirDrop target not found")
+
+    cache_base = Path(os.environ.get("XDG_CACHE_HOME") or (Path.home() / ".cache")) / "omalink" / "airdrop"
+    cache_base.mkdir(parents=True, exist_ok=True)
+    os.chmod(cache_base, 0o700)
+    zip_path = cache_base / f"{resolved.name}.zip"
+    total_bytes = 0
+    with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        for dirpath, dirnames, filenames in os.walk(resolved, followlinks=False):
+            dirnames[:] = [d for d in sorted(dirnames) if not (Path(dirpath) / d).is_symlink()]
+            for fname in sorted(filenames):
+                fp = Path(dirpath) / fname
+                if fp.is_symlink() or not fp.is_file():
+                    continue
+                _check_path_allowed(fp.resolve())
+                st_size = fp.stat().st_size
+                total_bytes += st_size
+                if total_bytes > MAX_TRANSFER_BYTES:
+                    zip_path.unlink(missing_ok=True)
+                    raise ValueError("Folder exceeds 40 MB AirDrop limit")
+                zf.write(fp, arcname=str(fp.relative_to(resolved)))
+    os.chmod(zip_path, 0o600)
+    return zip_path
 
 
 async def save_uploaded_file(

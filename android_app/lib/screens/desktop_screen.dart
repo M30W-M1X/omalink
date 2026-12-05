@@ -425,6 +425,48 @@ class _DesktopScreenState extends State<DesktopScreen> {
                           .toList(),
                     ),
                   IconButton(
+                    tooltip: widget.client.sidecarEnabled
+                        ? 'Disable Sidecar 2nd Monitor'
+                        : 'Enable Sidecar 2nd Monitor (OMALINK-SIDECAR)',
+                    visualDensity: VisualDensity.compact,
+                    onPressed: () async {
+                      final messenger = ScaffoldMessenger.of(context);
+                      final enabled = await widget.client.toggleSidecarDisplay();
+                      if (!mounted) return;
+                      setState(() {
+                        _selectedOutput = enabled ? 'OMALINK-SIDECAR' : '';
+                      });
+                      if (widget.client.settings.demoMode) {
+                        setState(() {
+                          _statusText = enabled
+                              ? 'OMALINK-SIDECAR • 1280x800 (Sidecar)'
+                              : 'DP-1 (Demo)';
+                        });
+                      } else {
+                        await _connect();
+                      }
+                      if (!mounted) return;
+                      messenger.showSnackBar(
+                        SnackBar(
+                          content: Text(
+                            enabled
+                                ? 'Sidecar 2nd Hyprland monitor active (OMALINK-SIDECAR)'
+                                : 'Removed Sidecar virtual monitor',
+                          ),
+                        ),
+                      );
+                    },
+                    icon: Icon(
+                      widget.client.sidecarEnabled
+                          ? Icons.cast_connected_rounded
+                          : Icons.cast_rounded,
+                      color: widget.client.sidecarEnabled
+                          ? WizardColors.emeraldSage
+                          : WizardColors.goldStarlight,
+                      size: 20,
+                    ),
+                  ),
+                  IconButton(
                     tooltip: _preset == _StreamPreset.fast ? 'Switch to Crisp' : 'Switch to Fast',
                     visualDensity: VisualDensity.compact,
                     onPressed: () => _switchPreset(

@@ -41,6 +41,9 @@ class _OmarchyWizardAppState extends State<OmarchyWizardApp>
   BuildContext? _pairingDialogContext;
   PendingShareRequest? _displayedShareRequest;
   BuildContext? _shareDialogContext;
+  bool _handoffDialogOpen = false;
+  PendingPhoneHandoffRequest? _displayedHandoffRequest;
+  BuildContext? _handoffDialogContext;
   bool _isForeground = true;
 
   @override
@@ -147,6 +150,39 @@ class _OmarchyWizardAppState extends State<OmarchyWizardApp>
           return;
         }
         _showShareConfirmation(pendingShare);
+      });
+      return;
+    }
+
+    final pendingHandoff = widget.client.pendingPhoneHandoff;
+    if (_handoffDialogOpen && _displayedHandoffRequest != null) {
+      final displayed = _displayedHandoffRequest!;
+      if (pendingHandoff == null ||
+          !identical(pendingHandoff, displayed) ||
+          !pendingHandoff.matches(displayed)) {
+        widget.client.dismissPendingPhoneHandoff(displayed);
+        final dCtx = _handoffDialogContext;
+        _handoffDialogContext = null;
+        if (dCtx != null && dCtx.mounted) {
+          Navigator.of(dCtx).pop(false);
+        }
+        return;
+      }
+    }
+
+    if (pendingHandoff != null &&
+        !_handoffDialogOpen &&
+        !_pairingDialogOpen &&
+        !_shareDialogOpen) {
+      _handoffDialogOpen = true;
+      _displayedHandoffRequest = pendingHandoff;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) {
+          _handoffDialogOpen = false;
+          _displayedHandoffRequest = null;
+          return;
+        }
+        _showPhoneHandoffConfirmation(pendingHandoff);
       });
     }
   }
@@ -310,6 +346,68 @@ class _OmarchyWizardAppState extends State<OmarchyWizardApp>
       await widget.client.confirmPendingShare(req);
     } else {
       widget.client.dismissPendingShare(req);
+    }
+    _checkPendingSecurityPrompts();
+  }
+
+  Future<void> _showPhoneHandoffConfirmation(PendingPhoneHandoffRequest req) async {
+    final ctx = _navKey.currentContext;
+    final current = widget.client.pendingPhoneHandoff;
+    if (ctx == null ||
+        current == null ||
+        !identical(current, req) ||
+        !current.matches(req)) {
+      _handoffDialogOpen = false;
+      _displayedHandoffRequest = null;
+      _handoffDialogContext = null;
+      widget.client.dismissPendingPhoneHandoff(req);
+      return;
+    }
+    final confirmed = await showDialog<bool>(
+      context: ctx,
+      barrierDismissible: false,
+      builder: (dialogCtx) {
+        _handoffDialogContext = dialogCtx;
+        return AlertDialog(
+          backgroundColor: WizardColors.surfaceCard,
+          title: Text(
+            'Continue on Phone?',
+            style: TextStyle(color: WizardColors.textPrimary),
+          ),
+          content: Text(
+            req.url.length > 260 ? '${req.url.substring(0, 260)}...' : req.url,
+            style: TextStyle(
+              color: WizardColors.cyanArcane,
+              fontSize: 13,
+              fontFamily: 'monospace',
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(dialogCtx).pop(false),
+              child: const Text('Dismiss'),
+            ),
+            FilledButton(
+              onPressed: () {
+                final latest = widget.client.pendingPhoneHandoff;
+                final matchesDisplayed = latest != null &&
+                    identical(latest, req) &&
+                    latest.matches(req);
+                Navigator.of(dialogCtx).pop(matchesDisplayed);
+              },
+              child: const Text('Open Link'),
+            ),
+          ],
+        );
+      },
+    );
+    _handoffDialogContext = null;
+    _displayedHandoffRequest = null;
+    _handoffDialogOpen = false;
+    if (confirmed == true) {
+      await widget.client.confirmPendingPhoneHandoff(req);
+    } else {
+      widget.client.dismissPendingPhoneHandoff(req);
     }
     _checkPendingSecurityPrompts();
   }

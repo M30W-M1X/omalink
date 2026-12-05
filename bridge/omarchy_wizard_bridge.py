@@ -418,6 +418,7 @@ class WebSocketClient:
         self.closed = False
         self.client_id: str = secrets.token_urlsafe(16)
         self.device_name: str = ""
+        self.proximity_auto_lock: bool = False
         self._send_lock = asyncio.Lock()
 
     async def send_json(self, payload: dict[str, Any]) -> None:
@@ -499,6 +500,7 @@ class OmarchyWizardBridge:
         self.task_order: list[str] = []
         self.ws_clients: set[WebSocketClient] = set()
         self.security_challenges: dict[str, dict[str, Any]] = {}
+        self.mirror_viewer_nonce: str = ""
         self._bg_tasks: set[asyncio.Task[None]] = set()
         self._theme_watch_task: asyncio.Task[None] | None = None
         self._mdns_proc: subprocess.Popen[bytes] | None = None
@@ -594,9 +596,12 @@ class OmarchyWizardBridge:
             "total_tasks": len(self.tasks),
             "theme": omarchy_control.read_theme_palette_sync(),
             "phone": phone,
+            "active_call": omarchy_continuity.get_active_call_state(),
             "replyable_notification": omarchy_continuity.latest_replyable_notification(),
             "otp_notification": omarchy_continuity.latest_otp_notification(),
             "audio_stream_available": omarchy_audio.is_audio_stream_available(),
+            "audio_receiver_available": omarchy_audio.is_audio_playback_available(),
+            "sidecar_output": omarchy_desktop._ACTIVE_SIDECAR_OUTPUT,
         }
 
     async def broadcast(self, event_type: str, data: dict[str, Any]) -> None:
@@ -996,6 +1001,40 @@ class OmarchyWizardBridge:
             )
             return
 
+        # Loopback-only single-purpose Phone Mirror / Continuity Camera viewer (zero bearer token exposure)
+        if method == "GET" and path in {"/phone-mirror", "/phone-mirror/frame.jpg", "/camera-mirror/frame.jpg"}:
+            viewer_key = (query.get("v") or [""])[0]
+            if (
+                peer_ip not in {"127.0.0.1", "::1"}
+                or not self.mirror_viewer_nonce
+                or not hmac.compare_digest(viewer_key, self.mirror_viewer_nonce)
+            ):
+                await self._send_http_json(writer, HTTPStatus.FORBIDDEN, {"error": "Loopback viewer key required"})
+                return
+            if path == "/phone-mirror":
+                html = (
+                    "<!doctype html><html><head><meta charset='utf-8'><title>OmaLink Phone Mirror</title>"
+                    "<style>body{margin:0;background:#0d0f18;color:#c0caf5;font-family:monospace;display:flex;"
+                    "flex-direction:column;align-items:center;justify-content:center;height:100vh}"
+                    "img{max-height:92vh;max-width:96vw;border-radius:16px;border:1px solid #3b4261}</style></head>"
+                    "<body><img id='f' alt='Waiting for phone screen stream...'/>"
+                    "<script>const k=new URLSearchParams(location.search).get('v');"
+                    "setInterval(()=>{document.getElementById('f').src='/phone-mirror/frame.jpg?v='+encodeURIComponent(k)+'&t='+Date.now()},220);</script>"
+                    "</body></html>"
+                ).encode("utf-8")
+                await self._send_http_bytes(writer, HTTPStatus.OK, html, content_type="text/html; charset=utf-8")
+                return
+            jpg = (
+                omarchy_continuity.get_latest_phone_mirror_jpeg()
+                if path == "/phone-mirror/frame.jpg"
+                else omarchy_continuity.get_latest_camera_jpeg()
+            )
+            if not jpg:
+                await self._send_http_bytes(writer, HTTPStatus.NO_CONTENT, b"", content_type="image/jpeg")
+                return
+            await self._send_http_bytes(writer, HTTPStatus.OK, jpg, content_type="image/jpeg")
+            return
+
         # Enforce rate limiting & header-only authentication BEFORE buffering any body bytes!
         if self._is_rate_limited(peer_ip):
             await self._send_http_json(
@@ -1010,9 +1049,9 @@ class OmarchyWizardBridge:
 
         self._clear_auth_failures(peer_ip)
 
-        # WebSocket upgrades on /ws, /ws/terminal, /ws/desktop, and /ws/audio (already authenticated!)
+        # WebSocket upgrades on /ws, /ws/terminal, /ws/desktop, /ws/audio, /ws/audio-in, /ws/camera, /ws/phone-mirror
         if method == "GET" and headers.get("upgrade", "").lower() == "websocket":
-            if path in {"/ws", "/ws/terminal", "/ws/desktop", "/ws/audio"}:
+            if path in {"/ws", "/ws/terminal", "/ws/desktop", "/ws/audio", "/ws/audio-in", "/ws/camera", "/ws/phone-mirror"}:
                 if path == "/ws/terminal" and not self.use_tls and peer_ip not in {"127.0.0.1", "::1"}:
                     await self._send_http_json(
                         writer,
@@ -1026,6 +1065,10 @@ class OmarchyWizardBridge:
                     await self._handle_terminal_websocket(reader, writer, headers, query)
                 elif path == "/ws/audio":
                     await self._handle_audio_websocket(reader, writer, headers)
+                elif path == "/ws/audio-in":
+                    await self._handle_audio_in_websocket(reader, writer, headers)
+                elif path in {"/ws/camera", "/ws/phone-mirror"}:
+                    await self._handle_video_in_websocket(reader, writer, headers, is_camera=(path == "/ws/camera"))
                 else:
                     await self._handle_desktop_websocket(reader, writer, headers, query)
                 return
@@ -1169,6 +1212,14 @@ class OmarchyWizardBridge:
         if method == "GET" and path == "/api/system/ports":
             ports = await omarchy_control.list_dev_ports(self.bound_port)
             await self._send_http_json(writer, HTTPStatus.OK, {"ok": True, "ports": ports})
+            return
+
+        if method == "POST" and path == "/api/desktop/sidecar":
+            enabled = bool(body.get("enabled", True))
+            width = int(body.get("width", 1920)) if isinstance(body.get("width"), (int, float)) else 1920
+            height = int(body.get("height", 1200)) if isinstance(body.get("height"), (int, float)) else 1200
+            res = await omarchy_desktop.set_sidecar_display(enabled, width=width, height=height)
+            await self._send_http_json(writer, HTTPStatus.OK if res.get("ok") else HTTPStatus.BAD_REQUEST, res)
             return
 
         if method == "POST" and path == "/api/system/action":
@@ -1619,17 +1670,17 @@ class OmarchyWizardBridge:
                 await self._send_http_json(writer, HTTPStatus.BAD_REQUEST, {"error": "Missing 'path'"})
                 return
             try:
-                resolved = omarchy_files._resolve_existing_path(raw_path)
+                resolved = await asyncio.to_thread(omarchy_files.prepare_airdrop_target_sync, raw_path)
             except PermissionError as exc:
                 await self._send_http_json(writer, HTTPStatus.FORBIDDEN, {"error": str(exc)})
                 return
-            if resolved.is_symlink() or not resolved.is_file():
-                await self._send_http_json(writer, HTTPStatus.NOT_FOUND, {"error": "File not found"})
+            except FileNotFoundError as exc:
+                await self._send_http_json(writer, HTTPStatus.NOT_FOUND, {"error": str(exc)})
+                return
+            except ValueError as exc:
+                await self._send_http_json(writer, HTTPStatus.REQUEST_ENTITY_TOO_LARGE, {"error": str(exc)})
                 return
             size = resolved.stat().st_size
-            if size > omarchy_files.MAX_TRANSFER_BYTES:
-                await self._send_http_json(writer, HTTPStatus.REQUEST_ENTITY_TOO_LARGE, {"error": "File exceeds 40 MB limit"})
-                return
             active_clients = [c for c in list(self.ws_clients) if not c.closed]
             target = None
             if target_client_id:
@@ -1644,6 +1695,61 @@ class OmarchyWizardBridge:
             offer = {"path": str(resolved), "name": resolved.name, "size": size}
             await target.send_json({"type": "continuity.file_offer", "ts": utc_now_iso(), "data": offer})
             await self._send_http_json(writer, HTTPStatus.OK, {"ok": True, "offer": offer})
+            return
+
+        if method == "POST" and path == "/api/continuity/push-handoff":
+            explicit_url = str(body.get("url", "")).strip()
+            target_client_id = str(body.get("target_client_id", "")).strip()
+            resolved_target = await asyncio.to_thread(
+                omarchy_continuity.detect_desktop_handoff_target_sync, explicit_url
+            )
+            if not resolved_target.get("ok"):
+                await self._send_http_json(writer, HTTPStatus.BAD_REQUEST, resolved_target)
+                return
+            active_clients = [c for c in list(self.ws_clients) if not c.closed]
+            target = next((c for c in active_clients if c.client_id == target_client_id), None) if target_client_id else None
+            if target is None:
+                await self._send_http_json(
+                    writer, HTTPStatus.CONFLICT, {"ok": False, "error": "Matching target_client_id required for Reverse Handoff"}
+                )
+                return
+            payload_data = {"url": resolved_target["url"], "title": resolved_target["title"]}
+            await target.send_json({"type": "continuity.handoff_to_phone", "ts": utc_now_iso(), "data": payload_data})
+            await self._send_http_json(writer, HTTPStatus.OK, {"ok": True, "handoff": payload_data})
+            return
+
+        if method == "POST" and path == "/api/continuity/call-action":
+            act = str(body.get("action", "")).strip().lower()
+            number = str(body.get("number", "")).strip()[:32]
+            if act not in {"accept", "decline", "dial"}:
+                await self._send_http_json(writer, HTTPStatus.BAD_REQUEST, {"error": "Invalid call action"})
+                return
+            if act == "accept":
+                await omarchy_continuity.handle_call_media_pause("active")
+            elif act == "decline":
+                await omarchy_continuity.handle_call_media_pause("idle")
+            await self.broadcast("phone.call_action", {"action": act, "number": number})
+            await self._send_http_json(
+                writer, HTTPStatus.OK, {"ok": True, "action": act, "delivered_clients": len(self.ws_clients)}
+            )
+            return
+
+        if method == "POST" and path == "/api/continuity/hotspot":
+            enable = bool(body.get("enable", True))
+            await self.broadcast("phone.hotspot_request", {"enable": enable})
+            await self._send_http_json(
+                writer, HTTPStatus.OK, {"ok": True, "enable": enable, "delivered_clients": len(self.ws_clients)}
+            )
+            return
+
+        if method == "POST" and path == "/api/continuity/mirror-phone":
+            if not self.mirror_viewer_nonce:
+                self.mirror_viewer_nonce = secrets.token_urlsafe(16)
+            scheme = "https" if self.use_tls else "http"
+            viewer_url = f"{scheme}://127.0.0.1:{self.bound_port}/phone-mirror?v={quote(self.mirror_viewer_nonce)}"
+            await self.broadcast("phone.mirror_request", {"enable": True})
+            res = await asyncio.to_thread(omarchy_continuity.launch_phone_mirror_window_sync, viewer_url)
+            await self._send_http_json(writer, HTTPStatus.OK if res.get("ok") else HTTPStatus.BAD_REQUEST, res)
             return
 
         if method == "POST" and path == "/api/continuity/reply":
@@ -1665,10 +1771,17 @@ class OmarchyWizardBridge:
         if method == "POST" and path == "/api/continuity/device":
             battery_raw = body.get("battery")
             battery = int(battery_raw) if isinstance(battery_raw, (int, float)) else None
+            bars_raw = body.get("signal_bars")
+            signal_bars = int(bars_raw) if isinstance(bars_raw, (int, float)) else None
+            net_type = str(body.get("network_type", "")) if "network_type" in body else None
+            hotspot = bool(body.get("hotspot_active", False)) if "hotspot_active" in body else None
             phone = omarchy_continuity.update_phone_device_state(
                 name=str(body.get("name", "")),
                 battery=battery,
                 charging=bool(body.get("charging", False)),
+                network_type=net_type,
+                signal_bars=signal_bars,
+                hotspot_active=hotspot,
             )
             await self.broadcast("continuity.device", phone)
             await self._send_http_json(writer, HTTPStatus.OK, {"ok": True, "phone": phone})
@@ -1864,6 +1977,94 @@ class OmarchyWizardBridge:
             reader_task.cancel()
             await client.close()
 
+    async def _handle_audio_in_websocket(
+        self,
+        reader: asyncio.StreamReader,
+        writer: asyncio.StreamWriter,
+        headers: dict[str, str],
+    ) -> None:
+        """AirPlay-style audio receiver streaming PCM from phone into desktop PipeWire (`pw-play`)."""
+        client = await self._upgrade_websocket(reader, writer, headers)
+        if client is None:
+            return
+        receiver = omarchy_audio.PipeWireAudioReceiver()
+        try:
+            if not await receiver.start():
+                await client.send_json({"type": "error", "message": "pw-play is not installed on this host"})
+                return
+            await client.send_json({"type": "ready", "sample_rate": omarchy_audio.SAMPLE_RATE, "channels": omarchy_audio.CHANNELS})
+            while not client.closed:
+                frame = await client.read_frame()
+                if frame is None:
+                    break
+                opcode, payload = frame
+                if opcode == 0x8:
+                    break
+                if opcode == 0x9:
+                    await client.send_frame(0xA, payload)
+                elif opcode == 0x2 and payload:
+                    if not await receiver.write_pcm(payload):
+                        break
+        finally:
+            await receiver.close()
+            await client.close()
+
+    async def _handle_video_in_websocket(
+        self,
+        reader: asyncio.StreamReader,
+        writer: asyncio.StreamWriter,
+        headers: dict[str, str],
+        *,
+        is_camera: bool,
+    ) -> None:
+        """Receive Continuity Camera or Phone Screen Mirror JPEG frames (piping camera to v4l2loopback when present)."""
+        client = await self._upgrade_websocket(reader, writer, headers)
+        if client is None:
+            return
+        ffmpeg_proc: asyncio.subprocess.Process | None = None
+        if is_camera and shutil.which("ffmpeg"):
+            v4l_devs = sorted(Path("/dev").glob("video*"))
+            for vdev in v4l_devs:
+                name_file = Path(f"/sys/class/video4linux/{vdev.name}/name")
+                if name_file.is_file() and "loopback" in name_file.read_text(encoding="utf-8", errors="replace").lower():
+                    try:
+                        ffmpeg_proc = await asyncio.create_subprocess_exec(
+                            "ffmpeg", "-loglevel", "quiet", "-f", "mjpeg", "-i", "pipe:0",
+                            "-pix_fmt", "yuv420p", "-f", "v4l2", str(vdev),
+                            stdin=asyncio.subprocess.PIPE,
+                            stdout=asyncio.subprocess.DEVNULL,
+                            stderr=asyncio.subprocess.DEVNULL,
+                        )
+                    except Exception:
+                        ffmpeg_proc = None
+                    break
+        try:
+            await client.send_json({"type": "ready", "mode": "camera" if is_camera else "mirror"})
+            while not client.closed:
+                frame = await client.read_frame()
+                if frame is None:
+                    break
+                opcode, payload = frame
+                if opcode == 0x8:
+                    break
+                if opcode == 0x9:
+                    await client.send_frame(0xA, payload)
+                elif opcode == 0x2 and payload:
+                    if is_camera:
+                        omarchy_continuity.set_latest_camera_jpeg(payload)
+                        if ffmpeg_proc and ffmpeg_proc.stdin and ffmpeg_proc.returncode is None:
+                            try:
+                                ffmpeg_proc.stdin.write(payload)
+                                await ffmpeg_proc.stdin.drain()
+                            except Exception:
+                                pass
+                    else:
+                        omarchy_continuity.set_latest_phone_mirror_jpeg(payload)
+        finally:
+            if ffmpeg_proc and ffmpeg_proc.returncode is None:
+                ffmpeg_proc.terminate()
+            await client.close()
+
     async def _handle_websocket(
         self,
         reader: asyncio.StreamReader,
@@ -1901,20 +2102,42 @@ class OmarchyWizardBridge:
                                 await client.send_json({"type": "pong", "ts": utc_now_iso()})
                             elif mtype == "device.status":
                                 raw_bat = msg.get("battery")
+                                raw_bars = msg.get("signal_bars")
                                 dev_name = str(msg.get("name", "")).strip()[:48]
                                 if dev_name:
                                     client.device_name = dev_name
+                                if "proximity_auto_lock" in msg:
+                                    client.proximity_auto_lock = bool(msg.get("proximity_auto_lock"))
                                 omarchy_continuity.update_phone_device_state(
                                     name=dev_name,
                                     battery=int(raw_bat) if isinstance(raw_bat, (int, float)) else None,
                                     charging=bool(msg.get("charging", False)),
                                     client_id=client.client_id,
+                                    network_type=str(msg.get("network_type", "")),
+                                    signal_bars=int(raw_bars) if isinstance(raw_bars, (int, float)) else None,
+                                    hotspot_active=msg.get("hotspot_active")
+                                    if isinstance(msg.get("hotspot_active"), bool)
+                                    else None,
                                 )
                     except Exception:
                         pass
         finally:
             self.ws_clients.discard(client)
             await client.close()
+            if client.proximity_auto_lock and not self.ws_clients:
+                bg = asyncio.create_task(self._lock_after_proximity_grace())
+                self._bg_tasks.add(bg)
+                bg.add_done_callback(self._bg_tasks.discard)
+
+    async def _lock_after_proximity_grace(self) -> None:
+        try:
+            await asyncio.sleep(4.0)
+            if not self.ws_clients and self.server is not None:
+                await omarchy_control.perform_control_action("system.lock")
+        except asyncio.CancelledError:
+            pass
+        except Exception:
+            pass
 
     async def _send_http_bytes(
         self,
@@ -1964,10 +2187,9 @@ class OmarchyWizardBridge:
 def detect_lan_ips() -> list[str]:
     ips: list[str] = []
     try:
-        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        sock.connect(("8.8.8.8", 80))
-        ips.append(sock.getsockname()[0])
-        sock.close()
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+            sock.connect(("8.8.8.8", 80))
+            ips.append(sock.getsockname()[0])
     except OSError:
         pass
     return ips or ["127.0.0.1"]

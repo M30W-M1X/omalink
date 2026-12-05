@@ -1,5 +1,6 @@
 package io.github.m30w_m1x.omalink
 
+import android.Manifest
 import android.app.Activity
 import android.app.KeyguardManager
 import android.app.Notification
@@ -13,17 +14,30 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
+import android.graphics.ImageFormat
+import android.graphics.Rect
+import android.graphics.YuvImage
 import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
 import android.hardware.biometrics.BiometricManager
 import android.hardware.biometrics.BiometricPrompt
+import android.hardware.camera2.CameraCaptureSession
+import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CameraDevice
+import android.hardware.camera2.CameraManager
 import android.media.AudioAttributes
 import android.media.AudioFormat
+import android.media.AudioRecord
 import android.media.AudioTrack
+import android.media.Image
+import android.media.ImageReader
 import android.media.MediaPlayer
+import android.media.MediaRecorder
 import android.media.RingtoneManager
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.Uri
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
@@ -33,13 +47,16 @@ import android.os.Bundle
 import android.os.CancellationSignal
 import android.os.Environment
 import android.os.Handler
+import android.os.HandlerThread
 import android.os.Looper
 import android.os.PowerManager
 import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.provider.Settings
 import android.speech.RecognizerIntent
+import android.telecom.TelecomManager
 import android.util.Base64
+import android.view.PixelCopy
 import com.google.zxing.integration.android.IntentIntegrator
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
@@ -48,6 +65,8 @@ import io.flutter.plugin.common.MethodChannel
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
+import java.net.NetworkInterface
+import java.util.Collections
 import java.util.concurrent.Executors
 
 class MainActivity : FlutterActivity() {
@@ -60,6 +79,11 @@ class MainActivity : FlutterActivity() {
         private const val FIND_MY_PHONE_NOTIF_ID = 4249
         private const val REQ_SPEECH_RECOGNIZE = 4401
         private const val REQ_CAPTURE_PHOTO = 4402
+        private const val REQ_CAPTURE_DOC = 4403
+        private const val REQ_PERM_AUDIO = 4404
+        private const val REQ_PERM_CAMERA = 4405
+        private const val REQ_PERM_CALL = 4406
+        private val ALLOWED_EXTERNAL_SCHEMES = setOf("https", "http", "spotify", "mailto", "tel")
         private val LAUNCHER_ALIASES = linkedMapOf(
             "classic" to "io.github.m30w_m1x.omalink.LauncherDefault",
             "anime_girl" to "io.github.m30w_m1x.omalink.LauncherAnimeGirl",
@@ -81,7 +105,17 @@ class MainActivity : FlutterActivity() {
     private var gyroListener: SensorEventListener? = null
     private var pendingSpeechResult: MethodChannel.Result? = null
     private var pendingCameraResult: MethodChannel.Result? = null
+    private var pendingDocResult: MethodChannel.Result? = null
     private var pendingQrResult: MethodChannel.Result? = null
+    @Volatile
+    private var micCaptureRunning = false
+    private var micThread: Thread? = null
+    private var cameraThread: HandlerThread? = null
+    private var cameraHandler: Handler? = null
+    private var cameraDevice: CameraDevice? = null
+    private var cameraSession: CameraCaptureSession? = null
+    private var cameraReader: ImageReader? = null
+    private var lastCameraFrameMs: Long = 0L
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -300,6 +334,50 @@ class MainActivity : FlutterActivity() {
                         WizardAppWidgetProvider.updateLiveSummary(applicationContext, subtitle)
                         result.success(true)
                     }
+                    "openExternalUri" -> {
+                        val rawUrl = call.argument<String>("url")?.trim() ?: ""
+                        result.success(openExternalAllowedUri(rawUrl))
+                    }
+                    "handleCallAction" -> {
+                        val action = call.argument<String>("action")?.trim()?.lowercase() ?: ""
+                        val number = call.argument<String>("number")?.trim() ?: ""
+                        result.success(performCallAction(action, number))
+                    }
+                    "openHotspotSettings" -> {
+                        result.success(openHotspotPanel())
+                    }
+                    "captureDocumentPngBase64" -> {
+                        pendingDocResult?.success(null)
+                        pendingDocResult = result
+                        try {
+                            val intent = Intent(MediaStore.ACTION_IMAGE_CAPTURE)
+                            @Suppress("DEPRECATION")
+                            startActivityForResult(intent, REQ_CAPTURE_DOC)
+                        } catch (_: Exception) {
+                            pendingDocResult = null
+                            result.success(null)
+                        }
+                    }
+                    "startMicAudioCapture" -> {
+                        result.success(startMicCapture())
+                    }
+                    "stopMicAudioCapture" -> {
+                        stopMicCapture()
+                        result.success(true)
+                    }
+                    "startContinuityCamera" -> {
+                        val lens = call.argument<String>("lens") ?: "back"
+                        result.success(startContinuityCameraStream(lens == "front"))
+                    }
+                    "stopContinuityCamera" -> {
+                        stopContinuityCameraStream()
+                        result.success(true)
+                    }
+                    "captureWindowJpeg" -> {
+                        captureWindowJpegBytes { bytes ->
+                            mainHandler.post { result.success(bytes) }
+                        }
+                    }
                     else -> result.notImplemented()
                 }
             }
@@ -366,11 +444,448 @@ class MainActivity : FlutterActivity() {
         val plugged = intent?.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) ?: 0
         // Only true when the phone is actively charging (never when unplugged or merely full)
         val charging = status == BatteryManager.BATTERY_STATUS_CHARGING && plugged != 0
+        val netInfo = readNetworkTelemetry()
         return mapOf(
             "name" to resolveDeviceName(),
             "battery" to pct,
             "charging" to charging,
+            "network_type" to (netInfo["network_type"] ?: ""),
+            "signal_bars" to (netInfo["signal_bars"] ?: -1),
+            "hotspot_active" to (netInfo["hotspot_active"] ?: false),
         )
+    }
+
+    private fun readNetworkTelemetry(): Map<String, Any> {
+        var networkType = ""
+        var signalBars = -1
+        try {
+            val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            val active = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) cm?.activeNetwork else null
+            val caps = if (active != null) cm?.getNetworkCapabilities(active) else null
+            if (caps != null) {
+                when {
+                    caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> {
+                        networkType = "Wi-Fi"
+                        signalBars = mapDbmToBars(
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) caps.signalStrength else -58,
+                        )
+                    }
+                    caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> {
+                        val downKbps = caps.linkDownstreamBandwidthKbps
+                        networkType = when {
+                            downKbps >= 50_000 -> "5G"
+                            downKbps >= 5_000 -> "LTE"
+                            else -> "Cellular"
+                        }
+                        signalBars = mapDbmToBars(
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) caps.signalStrength else -75,
+                        )
+                    }
+                    caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> {
+                        networkType = "Ethernet"
+                        signalBars = 4
+                    }
+                }
+            }
+        } catch (_: Exception) {}
+
+        var hotspotActive = false
+        try {
+            val ifaces = Collections.list(NetworkInterface.getNetworkInterfaces())
+            for (nif in ifaces) {
+                if (!nif.isUp || nif.isLoopback) continue
+                val n = nif.name.lowercase()
+                if (n.startsWith("ap") || n.startsWith("wlan1") || n.startsWith("swlan") || n.startsWith("rndis")) {
+                    if (nif.inetAddresses.hasMoreElements()) {
+                        hotspotActive = true
+                        break
+                    }
+                }
+            }
+        } catch (_: Exception) {}
+
+        return mapOf(
+            "network_type" to networkType,
+            "signal_bars" to signalBars,
+            "hotspot_active" to hotspotActive,
+        )
+    }
+
+    private fun mapDbmToBars(dbm: Int): Int {
+        if (dbm == Int.MIN_VALUE || dbm >= 0) return 3
+        return when {
+            dbm >= -60 -> 4
+            dbm >= -72 -> 3
+            dbm >= -85 -> 2
+            dbm >= -98 -> 1
+            else -> 0
+        }
+    }
+
+    private fun openExternalAllowedUri(rawUrl: String): Boolean {
+        if (rawUrl.isEmpty() || rawUrl.length > 2048) return false
+        return try {
+            val uri = Uri.parse(rawUrl)
+            val scheme = uri.scheme?.lowercase() ?: return false
+            if (!ALLOWED_EXTERNAL_SCHEMES.contains(scheme)) return false
+            val viewIntent = Intent(Intent.ACTION_VIEW, uri).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            startActivity(viewIntent)
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun performCallAction(action: String, number: String): Boolean {
+        return try {
+            when (action) {
+                "dial" -> {
+                    val clean = number.replace(Regex("[^0-9+*#-]"), "")
+                    if (clean.isEmpty()) return false
+                    val dialIntent = Intent(Intent.ACTION_DIAL, Uri.parse("tel:$clean")).apply {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                    startActivity(dialIntent)
+                    true
+                }
+                "accept" -> {
+                    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return false
+                    if (checkSelfPermission(Manifest.permission.ANSWER_PHONE_CALLS) != PackageManager.PERMISSION_GRANTED) {
+                        requestPermissions(arrayOf(Manifest.permission.ANSWER_PHONE_CALLS), REQ_PERM_CALL)
+                        return false
+                    }
+                    val tm = getSystemService(Context.TELECOM_SERVICE) as? TelecomManager ?: return false
+                    tm.acceptRingingCall()
+                    true
+                }
+                "decline" -> {
+                    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return false
+                    if (checkSelfPermission(Manifest.permission.ANSWER_PHONE_CALLS) != PackageManager.PERMISSION_GRANTED) {
+                        requestPermissions(arrayOf(Manifest.permission.ANSWER_PHONE_CALLS), REQ_PERM_CALL)
+                        return false
+                    }
+                    val tm = getSystemService(Context.TELECOM_SERVICE) as? TelecomManager ?: return false
+                    tm.endCall()
+                }
+                else -> false
+            }
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun openHotspotPanel(): Boolean {
+        val actions = listOf(
+            "android.settings.TETHER_SETTINGS",
+            Settings.ACTION_WIRELESS_SETTINGS,
+            Settings.ACTION_SETTINGS,
+        )
+        for (act in actions) {
+            try {
+                val intent = Intent(act).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                startActivity(intent)
+                return true
+            } catch (_: Exception) {}
+        }
+        return false
+    }
+
+    private fun startMicCapture(): Boolean {
+        stopMicCapture()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M &&
+            checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED
+        ) {
+            requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), REQ_PERM_AUDIO)
+            return false
+        }
+        return try {
+            val sampleRate = 48000
+            val minMono = AudioRecord.getMinBufferSize(
+                sampleRate,
+                AudioFormat.CHANNEL_IN_MONO,
+                AudioFormat.ENCODING_PCM_16BIT,
+            ).coerceAtLeast(3840)
+            val recorder = AudioRecord(
+                MediaRecorder.AudioSource.MIC,
+                sampleRate,
+                AudioFormat.CHANNEL_IN_MONO,
+                AudioFormat.ENCODING_PCM_16BIT,
+                minMono * 2,
+            )
+            if (recorder.state != AudioRecord.STATE_INITIALIZED) {
+                recorder.release()
+                return false
+            }
+            micCaptureRunning = true
+            recorder.startRecording()
+            val worker = Thread({
+                val monoShorts = ShortArray(1920) // 40 ms @ 48 kHz mono
+                try {
+                    while (micCaptureRunning) {
+                        val readCount = recorder.read(monoShorts, 0, monoShorts.size)
+                        if (readCount > 0) {
+                            // Duplicate mono s16le to interleaved stereo s16le (7680 bytes)
+                            val stereoBytes = ByteArray(readCount * 4)
+                            var bi = 0
+                            for (i in 0 until readCount) {
+                                val s = monoShorts[i].toInt()
+                                val lo = (s and 0xFF).toByte()
+                                val hi = ((s ushr 8) and 0xFF).toByte()
+                                stereoBytes[bi++] = lo
+                                stereoBytes[bi++] = hi
+                                stereoBytes[bi++] = lo
+                                stereoBytes[bi++] = hi
+                            }
+                            mainHandler.post {
+                                eventSink?.success(
+                                    mapOf(
+                                        "event" to "mic_pcm",
+                                        "bytes" to stereoBytes,
+                                    ),
+                                )
+                            }
+                        }
+                    }
+                } catch (_: Exception) {
+                } finally {
+                    try {
+                        recorder.stop()
+                    } catch (_: Exception) {}
+                    try {
+                        recorder.release()
+                    } catch (_: Exception) {}
+                }
+            }, "omalink-airplay-mic")
+            micThread = worker
+            worker.start()
+            true
+        } catch (_: Exception) {
+            micCaptureRunning = false
+            false
+        }
+    }
+
+    private fun stopMicCapture() {
+        micCaptureRunning = false
+        try {
+            micThread?.join(250)
+        } catch (_: Exception) {}
+        micThread = null
+    }
+
+    private fun startContinuityCameraStream(preferFront: Boolean): Boolean {
+        stopContinuityCameraStream()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M &&
+            checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED
+        ) {
+            requestPermissions(arrayOf(Manifest.permission.CAMERA), REQ_PERM_CAMERA)
+            return false
+        }
+        return try {
+            val cm = getSystemService(Context.CAMERA_SERVICE) as? CameraManager ?: return false
+            val desiredFacing = if (preferFront) {
+                CameraCharacteristics.LENS_FACING_FRONT
+            } else {
+                CameraCharacteristics.LENS_FACING_BACK
+            }
+            var chosenId: String? = null
+            for (cid in cm.cameraIdList) {
+                val chars = cm.getCameraCharacteristics(cid)
+                if (chars.get(CameraCharacteristics.LENS_FACING) == desiredFacing) {
+                    chosenId = cid
+                    break
+                }
+            }
+            val targetCameraId = chosenId ?: cm.cameraIdList.firstOrNull() ?: return false
+            val ht = HandlerThread("omalink-continuity-cam").apply { start() }
+            val ch = Handler(ht.looper)
+            cameraThread = ht
+            cameraHandler = ch
+
+            val reader = ImageReader.newInstance(640, 480, ImageFormat.YUV_420_888, 2)
+            cameraReader = reader
+            reader.setOnImageAvailableListener({ ir ->
+                val img = ir.acquireLatestImage() ?: return@setOnImageAvailableListener
+                try {
+                    val now = System.currentTimeMillis()
+                    if (now - lastCameraFrameMs < 120L) return@setOnImageAvailableListener
+                    lastCameraFrameMs = now
+                    val jpeg = yuv420ToJpeg(img, 74)
+                    if (jpeg != null) {
+                        mainHandler.post {
+                            eventSink?.success(
+                                mapOf(
+                                    "event" to "camera_jpeg",
+                                    "bytes" to jpeg,
+                                ),
+                            )
+                        }
+                    }
+                } catch (_: Exception) {
+                } finally {
+                    img.close()
+                }
+            }, ch)
+
+            cm.openCamera(
+                targetCameraId,
+                object : CameraDevice.StateCallback() {
+                    override fun onOpened(camera: CameraDevice) {
+                        cameraDevice = camera
+                        try {
+                            val req = camera.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW).apply {
+                                addTarget(reader.surface)
+                            }
+                            @Suppress("DEPRECATION")
+                            camera.createCaptureSession(
+                                listOf(reader.surface),
+                                object : CameraCaptureSession.StateCallback() {
+                                    override fun onConfigured(session: CameraCaptureSession) {
+                                        cameraSession = session
+                                        try {
+                                            session.setRepeatingRequest(req.build(), null, ch)
+                                        } catch (_: Exception) {}
+                                    }
+
+                                    override fun onConfigureFailed(session: CameraCaptureSession) {}
+                                },
+                                ch,
+                            )
+                        } catch (_: Exception) {}
+                    }
+
+                    override fun onDisconnected(camera: CameraDevice) {
+                        camera.close()
+                        cameraDevice = null
+                    }
+
+                    override fun onError(camera: CameraDevice, error: Int) {
+                        camera.close()
+                        cameraDevice = null
+                    }
+                },
+                ch,
+            )
+            true
+        } catch (_: Exception) {
+            stopContinuityCameraStream()
+            false
+        }
+    }
+
+    private fun yuv420ToJpeg(image: Image, quality: Int): ByteArray? {
+        val width = image.width
+        val height = image.height
+        val yPlane = image.planes[0]
+        val uPlane = image.planes[1]
+        val vPlane = image.planes[2]
+        val yBuffer = yPlane.buffer
+        val uBuffer = uPlane.buffer
+        val vBuffer = vPlane.buffer
+
+        val nv21 = ByteArray(width * height + (width * height / 2))
+        var pos = 0
+        val yRowStride = yPlane.rowStride
+        if (yRowStride == width) {
+            yBuffer.get(nv21, 0, width * height)
+            pos = width * height
+        } else {
+            val row = ByteArray(width)
+            for (r in 0 until height) {
+                yBuffer.position(r * yRowStride)
+                yBuffer.get(row, 0, width)
+                System.arraycopy(row, 0, nv21, pos, width)
+                pos += width
+            }
+        }
+
+        val chromaHeight = height / 2
+        val chromaWidth = width / 2
+        val vRowStride = vPlane.rowStride
+        val vPixelStride = vPlane.pixelStride
+        val uRowStride = uPlane.rowStride
+        val uPixelStride = uPlane.pixelStride
+        for (r in 0 until chromaHeight) {
+            for (c in 0 until chromaWidth) {
+                val vIdx = r * vRowStride + c * vPixelStride
+                val uIdx = r * uRowStride + c * uPixelStride
+                nv21[pos++] = vBuffer.get(vIdx)
+                nv21[pos++] = uBuffer.get(uIdx)
+            }
+        }
+        val yuv = YuvImage(nv21, ImageFormat.NV21, width, height, null)
+        val out = ByteArrayOutputStream()
+        yuv.compressToJpeg(Rect(0, 0, width, height), quality, out)
+        return out.toByteArray()
+    }
+
+    private fun stopContinuityCameraStream() {
+        try {
+            cameraSession?.close()
+        } catch (_: Exception) {}
+        cameraSession = null
+        try {
+            cameraDevice?.close()
+        } catch (_: Exception) {}
+        cameraDevice = null
+        try {
+            cameraReader?.close()
+        } catch (_: Exception) {}
+        cameraReader = null
+        try {
+            cameraThread?.quitSafely()
+        } catch (_: Exception) {}
+        cameraThread = null
+        cameraHandler = null
+    }
+
+    private fun captureWindowJpegBytes(onComplete: (ByteArray?) -> Unit) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
+            onComplete(null)
+            return
+        }
+        try {
+            val win = window ?: run {
+                onComplete(null)
+                return
+            }
+            val decor = win.decorView
+            val srcW = decor.width
+            val srcH = decor.height
+            if (srcW <= 0 || srcH <= 0) {
+                onComplete(null)
+                return
+            }
+            val scale = (540.0 / srcW.coerceAtLeast(1)).coerceAtMost(1.0)
+            val dstW = (srcW * scale).toInt().coerceAtLeast(160)
+            val dstH = (srcH * scale).toInt().coerceAtLeast(160)
+            val bmp = Bitmap.createBitmap(dstW, dstH, Bitmap.Config.ARGB_8888)
+            PixelCopy.request(
+                win,
+                bmp,
+                { copyResult ->
+                    if (copyResult == PixelCopy.SUCCESS) {
+                        ioExecutor.execute {
+                            val out = ByteArrayOutputStream()
+                            bmp.compress(Bitmap.CompressFormat.JPEG, 72, out)
+                            bmp.recycle()
+                            onComplete(out.toByteArray())
+                        }
+                    } else {
+                        bmp.recycle()
+                        onComplete(null)
+                    }
+                },
+                mainHandler,
+            )
+        } catch (_: Exception) {
+            onComplete(null)
+        }
     }
 
     private fun showFindMyPhoneNotification() {
@@ -876,12 +1391,29 @@ class MainActivity : FlutterActivity() {
             cb?.success(null)
             return
         }
+        if (requestCode == REQ_CAPTURE_DOC) {
+            val cb = pendingDocResult
+            pendingDocResult = null
+            if (resultCode == Activity.RESULT_OK && data != null) {
+                val bmp = data.extras?.get("data") as? Bitmap
+                if (bmp != null) {
+                    val out = ByteArrayOutputStream()
+                    bmp.compress(Bitmap.CompressFormat.PNG, 100, out)
+                    cb?.success(Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP))
+                    return
+                }
+            }
+            cb?.success(null)
+            return
+        }
         super.onActivityResult(requestCode, resultCode, data)
     }
 
     override fun onDestroy() {
         stopRinging()
         stopDesktopAudioTrack()
+        stopMicCapture()
+        stopContinuityCameraStream()
         stopGyroPointer()
         ioExecutor.shutdownNow()
         super.onDestroy()
