@@ -4,11 +4,15 @@
 
 > **Website & Docs:** [m30w-m1x.github.io/omalink](https://m30w-m1x.github.io/omalink/) &middot; **Android Privacy Policy:** [m30w-m1x.github.io/omalink/privacy.html](https://m30w-m1x.github.io/omalink/privacy.html) &middot; **Auto-Updates:** Track releases in [Obtainium](https://obtainium.imranr.dev/) (`https://github.com/M30W-M1X/omalink`)
 >
-> **Latest Android APK (`v3.7.2`):** Download `app-release.apk` and `SHA256SUMS` from [GitHub Release v3.7.2](https://github.com/M30W-M1X/omalink/releases/tag/v3.7.2) and verify with `grep '  app-release.apk$' SHA256SUMS | sha256sum -c -`.
+> **Latest Android APK (`v3.8.0`):** Download `app-release.apk` and `SHA256SUMS` from [GitHub Release v3.8.0](https://github.com/M30W-M1X/omalink/releases/tag/v3.8.0) and verify with `grep '  app-release.apk$' SHA256SUMS | sha256sum -c -`.
 
 ---
 
 ## Screenshots
+
+<p align="center">
+  <img src="docs/screenshots/00_hero_showcase.gif" width="760" alt="OmaLink animated showcase: Live AI Sessions, Voice & Camera Cast, Arcane Deck, Continuity, and Live Theme Sync" />
+</p>
 
 ### Omarchy Top-Bar Plugin (`omalink.panel`) & Live AI Agent Sessions
 
@@ -49,20 +53,20 @@ See [AGENT_INSTALL.md](AGENT_INSTALL.md) for the full deterministic AI agent run
 
 ### Option 3 — Digest-Verified & Commit-Pinned Release Installer
 
-Download `install.sh` and `SHA256SUMS` for `v3.7.2`, verify the exact `install.sh` artifact against its published SHA-256 digest, inspect it, and run it pinned to the immutable 40-character commit SHA (`53b97e0ce96bde53d5e86754f88f4c0719e61445`):
+Download `install.sh` and `SHA256SUMS` for `v3.8.0`, verify the exact `install.sh` artifact against its published SHA-256 digest, inspect it, and run it pinned to the immutable 40-character commit SHA (`c4c6adf559b85d5ddd2a7a246d3fcd7c1e5998a5`):
 
 ```bash
-curl -fsSLO https://github.com/M30W-M1X/omalink/releases/download/v3.7.2/install.sh && \
-curl -fsSLO https://github.com/M30W-M1X/omalink/releases/download/v3.7.2/SHA256SUMS && \
-echo "41f04e259b3d24f25fe31ad8428bfb7bea2ecd6c7ae44e98da954f451081444a  install.sh" | sha256sum -c - && \
+curl -fsSLO https://github.com/M30W-M1X/omalink/releases/download/v3.8.0/install.sh && \
+curl -fsSLO https://github.com/M30W-M1X/omalink/releases/download/v3.8.0/SHA256SUMS && \
+echo "486c6b4d2aff3950f1d9e4b49d66e4da98c46995645fbae20c98668baaae9e96  install.sh" | sha256sum -c - && \
 grep '  install.sh$' SHA256SUMS | sha256sum -c - && \
-bash install.sh --ref 53b97e0ce96bde53d5e86754f88f4c0719e61445
+bash install.sh --ref c4c6adf559b85d5ddd2a7a246d3fcd7c1e5998a5
 ```
 
 Before starting `omalink-bridge.service`, `install.sh` also verifies the SHA-256 digest of every runtime bridge and plugin file (`manifest.json`, `bridge/*.py`, `omarchy-plugin/*`).
 
 Useful installer flags:
-- `./install.sh --ref 53b97e0ce96bde53d5e86754f88f4c0719e61445` — bind remote clone to an immutable 40-char commit SHA (default: `53b97e0ce96bde53d5e86754f88f4c0719e61445`, release `v3.7.2`)
+- `./install.sh --ref c4c6adf559b85d5ddd2a7a246d3fcd7c1e5998a5` — bind remote clone to an immutable 40-char commit SHA (default: `c4c6adf559b85d5ddd2a7a246d3fcd7c1e5998a5`, release `v3.8.0`)
 - `./install.sh --json` — machine-readable JSON output (used by AI agents)
 - `./install.sh --check --json` — read-only health, service, plugin & tool diagnostics
 - `./install.sh --tls` — enable self-signed TLS 1.2+ with SHA-256 pinning (enabled by default)
@@ -76,10 +80,10 @@ No Python pip dependencies are required — the bridge runs on **Python 3.11+ st
 
 ## Pairing Your Android Phone
 
-1. Download `app-release.apk` and `SHA256SUMS` from [GitHub Release v3.7.2](https://github.com/M30W-M1X/omalink/releases/tag/v3.7.2) and verify the APK digest before installing:
+1. Download `app-release.apk` and `SHA256SUMS` from [GitHub Release v3.8.0](https://github.com/M30W-M1X/omalink/releases/tag/v3.8.0) and verify the APK digest before installing:
    ```bash
-   curl -fsSLO https://github.com/M30W-M1X/omalink/releases/download/v3.7.2/app-release.apk && \
-   curl -fsSLO https://github.com/M30W-M1X/omalink/releases/download/v3.7.2/SHA256SUMS && \
+   curl -fsSLO https://github.com/M30W-M1X/omalink/releases/download/v3.8.0/app-release.apk && \
+   curl -fsSLO https://github.com/M30W-M1X/omalink/releases/download/v3.8.0/SHA256SUMS && \
    grep '  app-release.apk$' SHA256SUMS | sha256sum -c -
    ```
 2. Click the **OmaLink badge** in your Omarchy top bar — it displays a live **QR code** by default (or run `./install.sh --show-pairing` in a local terminal).
@@ -95,32 +99,26 @@ No Python pip dependencies are required — the bridge runs on **Python 3.11+ st
 
 ## Features
 
-- **Live AI Agent Sessions (Peek, Alerts & Interactive Reply)**
-  - Automatically discovers open and recent desktop **`agy`** and **`claude`** sessions, shows live tool calls and status (`NEEDS RESPONSE`, `RUNNING`, `OPEN`, `IDLE`), and fires a high-priority Android notification the moment an agent asks a question (`ask_question`) or finishes a build.
-  - Peek into any session's live transcript from your phone, answer multiple-choice prompts with 1 tap, or tell the agent to keep building — either by resuming via the Agent CLI or typing straight into its open Hyprland terminal window.
-- **AI Agent Remote Controller & 5 Animated Mascots / App Icons**
-  - Launch, monitor, stream, cancel, and resume sessions for `agy`, `claude`, `codex`, `kimi`, and `opencode`.
-  - Live AI usage & quota overview right on the home screen + high-importance Android alerts when a task finishes or fails.
-  - Animated `CustomPainter` wizard mascot (**Arcane Agy**) plus 4 switchable **animated illustrated avatars** (**Anime Wizard**, **Arcane Cat**, **Cyber-Mage**, **Astral Owl**) with floating/breathing motion, rotating arcane rune rings, starlight sparkles, and mood-reactive spells — any of which can also be applied live as your **Android Home Screen App Icon**!
-- **Silent Notification-Shade Vitals & Agy Limits**
-  - Optional silent, ongoing Android notification card pinned to your notification shade showing live **CPU, RAM, Temp, Uptime**, and **Agy usage limits** at a glance without ever chiming or vibrating.
-- **Live Omarchy Theme Sync**
-  - Watches `~/.config/omarchy/current/theme/colors.toml` and dynamically re-themes every screen and the `xterm` palette on your phone whenever you switch Omarchy themes (dark or light).
-- **Omarchy Control Plane & Media**
-  - Live vitals (CPU, RAM, disk, temperature), PipeWire volume/mute/mic/sink switcher, MPRIS media controls (Spotify & any MPRIS player), display brightness, Hyprland workspaces & windows, Omarchy toggles (Nightlight, Stay Awake, Top Bar, Animations, Screensaver, DND, Next Wallpaper), Bluetooth devices, Omarchy reminders, screenshot preview & screen recording toggle, system updates, app launchers, power actions, and temporary Passwordless Sudo (`omarchy-sudo-passwordless`).
-- **Wayland Remote Desktop & Wireless Trackpad**
-  - Low-latency Wayland screen stream (`grim`), pan/zoom, virtual mouse pointer (`zwlr_virtual_pointer_manager_v1`), and keyboard input (`wtype`).
-  - Dedicated **Wireless Trackpad & Presentation Remote** (1-finger move/tap, 2-finger scroll, scroll strip, L/M/R clicks, and slide navigation).
-- **Continuity (Phone ↔ Omarchy)**
-  - **Omarchy Top-Bar Connected Device Card:** Displays your phone's real device name (e.g. `Pixel 8`), a 10-segment visual battery gauge (showing `⚡` only when actively charging), `● LINKED` badge, 1-click **Ring Phone** & **Send Clip** (pushes desktop Wayland clipboard to your phone), and an inline notification quick-reply bubble.
-  - Mirrors incoming Android notifications and calls onto your Hyprland desktop (`notify-send`) with **inline quick-reply** back to Android `RemoteInput`.
-  - **Universal Clipboard** with automatic history sync and **Continue on Omarchy** Android Share Sheet target (share any link from Chrome/YouTube/Spotify to open it directly on Omarchy).
-  - **Find My Phone with 1-Tap Stop Ringing:** Trigger an alarm ring from the Omarchy top bar or Control Plane and silence it immediately on your phone via the pop-up **Find My Phone Alert** dialog or the lock-screen notification's **Stop Ringing** button (just like Apple Find My iPhone).
-- **Interactive PTY Terminal & 2-Way File Explorer**
-  - Full login shell over WebSockets (`/ws/terminal`) with `xterm` rendering and quick-key toolbar (`CTRL`, `ESC`, `TAB`, `^C`, `^D`, `^L`, arrows).
-  - Browse directories, preview files, upload/download photos & files between phone and desktop, rename, Trash (`gio trash`), open on desktop (`xdg-open`), or hand paths straight to an AI agent.
-- **Android System Integrations & Security**
-  - Android **Quick Settings Tile**, **Home Screen Widget**, **Demo Familiar Mode**, and optional **TLS + SHA-256 certificate pinning**.
+- **Live AI Agent Sessions, Mobile `git diff`, & Port Peek**
+  - Automatically discovers open and recent desktop **`agy`**, **`claude`**, **`codex`**, and **`opencode`** sessions, shows live tool calls and status (`NEEDS RESPONSE`, `RUNNING`, `OPEN`, `IDLE`), and fires a high-priority Android notification the moment an agent asks a question (`ask_question`) or finishes a build.
+  - Review changed files and unified **`git diff`** hunks right inside any session on your phone with **1-tap Commit or File Revert**, and preview running localhost dev servers with **Port Peek** (`/api/system/ports`).
+- **AI Agent Remote Controller, Voice/Camera Cast, `@file` Picker & Worktrees**
+  - Launch, monitor, stream, cancel, and resume sessions for `agy`, `claude`, `codex`, `kimi`, and `opencode` — with **`@file` fuzzy autocomplete**, **1-tap Isolated Git Worktree** spawning, **Voice-to-Agent ("Whisper Cast")**, and **Camera Snap-to-Agent** (snaps a whiteboard/bug photo straight into the workspace).
+  - Live AI usage & quota overview + **5 animated mascots & live switchable Android Home Screen App Icons** (**Arcane Agy**, **Anime Wizard**, **Arcane Cat**, **Cyber-Mage**, **Astral Owl**).
+- **Arcane Deck (Landscape Stream Deck Mode) & PipeWire PC-to-Phone Audio**
+  - Full-screen landscape **Stream Deck macro pad** live-synced to Omarchy's `colors.toml` with CPU/RAM/GPU gauges, Hyprland workspace tiles, Media/Mic, Screenshot, Nightlight, Port Peek, and **Biometric `hyprlock` Unlock**.
+  - **Live Desktop-to-Phone Audio (`/ws/audio`):** Stream 48 kHz stereo PCM audio from your Omarchy desktop (`pw-record`) directly to headphones paired with your Android phone.
+- **Omarchy Control Plane, GPU/VRAM & Local LLM (`ollama`) Telemetry**
+  - Live vitals (CPU, RAM, **NVIDIA/AMD/Intel GPU utilization & VRAM**, active **Ollama** local models, battery), PipeWire audio/sinks, MPRIS media controls, brightness, Hyprland workspaces, Omarchy toggles, Bluetooth, reminders, screenshots/recordings, and **Biometric Desktop Approval (`omalink-approve`)**.
+- **Wayland Remote Desktop, Wireless Trackpad & Gyro Air-Mouse**
+  - Low-latency Wayland screen stream (`grim`), pan/zoom, virtual mouse pointer (`zwlr_virtual_pointer_manager_v1`), keyboard input (`wtype`), and **Gyroscope Air-Mouse / Laser Pointer** in Presentation Mode.
+- **Apple-Grade Continuity (Phone ↔ Omarchy)**
+  - **Omarchy Top-Bar Connected Device Card:** Real phone name, 10-segment battery gauge, `● LINKED` badge, **1-tap 2FA / OTP Code Copy**, `Ring Phone`, `Send Clip`, and inline quick-reply over bounded `stdin`.
+  - **Auto-Pause Desktop Media on Calls:** Automatically pauses Spotify/MPRIS playback when your phone rings and resumes when the call ends.
+  - **Desktop-to-Phone File Drop (`omalink-send <file>`):** Push any file straight to your linked phone, plus **Text & PNG Image Universal Clipboard** (`wl-copy`/`wl-paste`) and **Continue on Omarchy** Share Sheet handoff.
+- **Interactive PTY Terminal, 2-Way File Explorer & Hardened Security**
+  - Full login shell over WebSockets (`/ws/terminal`) with `xterm` and 2-way file browser/preview/Trash.
+  - **In-App Open-Source QR Scanner (ZXing)**, **Automatic LAN ↔ Tailscale Failover**, **Saved Multi-Host Switcher**, **Hardware-Backed AndroidKeyStore AES-GCM Token Vault**, **Dynamic Home Screen Widget**, and **Configurable Quick Settings Tile**.
 
 ---
 

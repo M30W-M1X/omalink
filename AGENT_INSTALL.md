@@ -33,11 +33,11 @@ Requirements:
 
 ```bash
 # Option A: Download release installer, verify exact SHA-256 digest (short-circuiting on mismatch), and run pinned to immutable 40-char commit SHA
-curl -fsSLO https://github.com/M30W-M1X/omalink/releases/download/v3.7.2/install.sh && \
-curl -fsSLO https://github.com/M30W-M1X/omalink/releases/download/v3.7.2/SHA256SUMS && \
-echo "41f04e259b3d24f25fe31ad8428bfb7bea2ecd6c7ae44e98da954f451081444a  install.sh" | sha256sum -c - && \
+curl -fsSLO https://github.com/M30W-M1X/omalink/releases/download/v3.8.0/install.sh && \
+curl -fsSLO https://github.com/M30W-M1X/omalink/releases/download/v3.8.0/SHA256SUMS && \
+echo "486c6b4d2aff3950f1d9e4b49d66e4da98c46995645fbae20c98668baaae9e96  install.sh" | sha256sum -c - && \
 grep '  install.sh$' SHA256SUMS | sha256sum -c - && \
-bash install.sh --ref 53b97e0ce96bde53d5e86754f88f4c0719e61445 --json
+bash install.sh --ref c4c6adf559b85d5ddd2a7a246d3fcd7c1e5998a5 --json
 
 # Option B: Install as an Omarchy Plugin Marketplace git plugin
 omarchy plugin add https://github.com/M30W-M1X/omalink.git --enable --yes && \
@@ -45,8 +45,8 @@ omarchy plugin add https://github.com/M30W-M1X/omalink.git --enable --yes && \
 
 # Option C: From a local checkout bound to the immutable 40-char commit SHA
 git clone --no-checkout https://github.com/M30W-M1X/omalink.git ~/.local/share/omalink && \
-git -C ~/.local/share/omalink fetch --depth 1 origin 53b97e0ce96bde53d5e86754f88f4c0719e61445 && \
-git -C ~/.local/share/omalink checkout --detach 53b97e0ce96bde53d5e86754f88f4c0719e61445 && \
+git -C ~/.local/share/omalink fetch --depth 1 origin c4c6adf559b85d5ddd2a7a246d3fcd7c1e5998a5 && \
+git -C ~/.local/share/omalink checkout --detach c4c6adf559b85d5ddd2a7a246d3fcd7c1e5998a5 && \
 cd ~/.local/share/omalink && \
 ./install.sh --json
 ```
@@ -106,7 +106,7 @@ sudo ufw allow from <LAN_SUBNET> to any port 7842 proto tcp
 
 Give the user a concise summary with:
 1. **Service & Plugin status** (active bridge port, LAN / Tailscale IP, top-bar `omalink.panel` badge enabled).
-2. **Android APK download & digest verification (`v3.7.2`)**: `https://github.com/M30W-M1X/omalink/releases/tag/v3.7.2` (download `app-release.apk` and `SHA256SUMS`, then verify with `grep '  app-release.apk$' SHA256SUMS | sha256sum -c -`).
+2. **Android APK download & digest verification (`v3.8.0`)**: `https://github.com/M30W-M1X/omalink/releases/tag/v3.8.0` (download `app-release.apk` and `SHA256SUMS`, then verify with `grep '  app-release.apk$' SHA256SUMS | sha256sum -c -`).
 3. **Pairing instructions**:
    - Click the **OmaLink icon in the Omarchy top bar** to display the live pairing QR code (or run `./install.sh --show-pairing` locally in a private terminal).
    - Scan with your phone camera (opens `omalink://pair?...`) or open **OmaLink** on Android -> **Sanctum** -> **Scan LAN (mDNS)**.
