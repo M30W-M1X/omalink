@@ -65,6 +65,38 @@ class PhoneDeviceStatus {
   final bool hotspotActive;
 }
 
+class PowerNetState {
+  const PowerNetState({
+    this.reason = 'init',
+    this.hasLanOrVpn = true,
+    this.hasAnyNetwork = true,
+    this.networkSig = 'default',
+    this.screenInteractive = true,
+    this.deviceIdle = false,
+    this.powerSave = false,
+  });
+
+  final String reason;
+  final bool hasLanOrVpn;
+  final bool hasAnyNetwork;
+  final String networkSig;
+  final bool screenInteractive;
+  final bool deviceIdle;
+  final bool powerSave;
+
+  factory PowerNetState.fromMap(Map<String, dynamic> map) {
+    return PowerNetState(
+      reason: map['reason']?.toString() ?? 'event',
+      hasLanOrVpn: map['has_lan_or_vpn'] != false,
+      hasAnyNetwork: map['has_any_network'] != false,
+      networkSig: map['network_sig']?.toString() ?? '',
+      screenInteractive: map['screen_interactive'] != false,
+      deviceIdle: map['device_idle'] == true,
+      powerSave: map['power_save'] == true,
+    );
+  }
+}
+
 class ContinuityService {
   ContinuityService._();
   static final ContinuityService instance = ContinuityService._();
@@ -401,6 +433,17 @@ class ContinuityService {
     }
   }
 
+  Future<PowerNetState> getPowerNetState() async {
+    if (!Platform.isAndroid) return const PowerNetState();
+    try {
+      final raw = await _method.invokeMapMethod<dynamic, dynamic>('getPowerNetState');
+      if (raw == null) return const PowerNetState();
+      return PowerNetState.fromMap(Map<String, dynamic>.from(raw));
+    } catch (_) {
+      return const PowerNetState();
+    }
+  }
+
   Future<bool> startGyroPointer(void Function(double dx, double dy) onDelta) async {
     _gyroHandler = onDelta;
     if (!Platform.isAndroid) return false;
@@ -450,11 +493,14 @@ class ContinuityService {
     }
   }
 
-  Future<void> saveSecureToken(String token) async {
-    if (!Platform.isAndroid) return;
+  Future<bool> saveSecureToken(String token) async {
+    if (!Platform.isAndroid) return true;
     try {
-      await _method.invokeMethod<bool>('saveSecureToken', {'token': token});
-    } catch (_) {}
+      final ok = await _method.invokeMethod<bool>('saveSecureToken', {'token': token});
+      return ok ?? false;
+    } catch (_) {
+      return false;
+    }
   }
 
   Future<String> readSecureToken() async {
@@ -467,11 +513,14 @@ class ContinuityService {
     }
   }
 
-  Future<void> saveSecureHostsJson(String jsonStr) async {
-    if (!Platform.isAndroid) return;
+  Future<bool> saveSecureHostsJson(String jsonStr) async {
+    if (!Platform.isAndroid) return true;
     try {
-      await _method.invokeMethod<bool>('saveSecureHostsJson', {'json': jsonStr});
-    } catch (_) {}
+      final ok = await _method.invokeMethod<bool>('saveSecureHostsJson', {'json': jsonStr});
+      return ok ?? false;
+    } catch (_) {
+      return false;
+    }
   }
 
   Future<String> readSecureHostsJson() async {
@@ -507,6 +556,7 @@ class ContinuityService {
     required void Function(String pairUri) onPairUri,
     required void Function(Map<String, dynamic> relayed) onRelayedNotification,
     void Function()? onRingStopped,
+    void Function(PowerNetState state)? onPowerNetState,
   }) {
     if (!Platform.isAndroid || _sub != null) return;
     try {
@@ -559,6 +609,8 @@ class ContinuityService {
             if (rawBytes is Uint8List && rawBytes.isNotEmpty) {
               _cameraJpegHandler?.call(rawBytes);
             }
+          } else if (ev == 'power_net_state') {
+            onPowerNetState?.call(PowerNetState.fromMap(map));
           }
         },
         onError: (_) {},

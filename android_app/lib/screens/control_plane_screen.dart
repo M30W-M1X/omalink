@@ -568,7 +568,7 @@ class _ControlPlaneScreenState extends State<ControlPlaneScreen> {
                           children: [
                             ClipRRect(
                               borderRadius: BorderRadius.circular(8),
-                              child: s.audio.player.artUrl.startsWith('http')
+                              child: s.audio.player.artUrl.startsWith('https://')
                                   ? Image.network(
                                       s.audio.player.artUrl,
                                       width: 44,

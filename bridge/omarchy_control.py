@@ -971,6 +971,7 @@ def _run_omarchy_action(cmd: list[str], success_msg: str, fail_prefix: str = "Ac
 _SIMPLE_COMMANDS: dict[str, tuple[list[str], str]] = {
     "audio.toggle_mute": (["omarchy-audio-output-volume", "mute-toggle"], "Toggled audio mute"),
     "audio.toggle_mic_mute": (["omarchy-audio-input-mute"], "Toggled microphone mute"),
+    "audio.mic_mute_toggle": (["omarchy-audio-input-mute"], "Toggled microphone mute"),
     "theme.next_bg": (["omarchy-theme-bg-next"], "Cycled desktop wallpaper"),
     "toggle.nightlight": (["omarchy-toggle-nightlight"], "Toggled nightlight"),
     "toggle.idle": (["omarchy-toggle-idle"], "Toggled stay-awake mode"),
@@ -1143,17 +1144,17 @@ def execute_control_action_sync(action: str, params: dict[str, Any] | None = Non
 
     if action == "hyprland.launch_files":
         target_dir = str(params.get("path") or Path.home()).strip()
-        resolved = Path(target_dir).expanduser()
+        resolved = Path(target_dir).expanduser().resolve()
         if not resolved.is_dir():
-            resolved = Path.home()
-        ok = _spawn_detached(["uwsm-app", "--", "nautilus", "--new-window", str(resolved)])
+            resolved = Path.home().resolve()
+        ok = _spawn_detached(["uwsm-app", "--", "nautilus", "--new-window", "--", str(resolved)])
         return _action_result(ok, f"Opened Files at {resolved}" if ok else "Failed to launch Files")
 
     if action == "hyprland.launch_terminal":
         target_dir = str(params.get("path") or Path.home()).strip()
-        resolved = Path(target_dir).expanduser()
+        resolved = Path(target_dir).expanduser().resolve()
         if not resolved.is_dir():
-            resolved = Path.home()
+            resolved = Path.home().resolve()
         ok = _spawn_detached(["uwsm-app", "--", "xdg-terminal-exec", f"--working-directory={resolved}"])
         return _action_result(ok, f"Opened Terminal in {resolved}" if ok else "Failed to launch Terminal")
 

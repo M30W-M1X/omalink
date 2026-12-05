@@ -4,7 +4,7 @@
 
 > **Website & Docs:** [m30w-m1x.github.io/omalink](https://m30w-m1x.github.io/omalink/) &middot; **Android Privacy Policy:** [m30w-m1x.github.io/omalink/privacy.html](https://m30w-m1x.github.io/omalink/privacy.html) &middot; **Auto-Updates:** Track releases in [Obtainium](https://obtainium.imranr.dev/) (`https://github.com/M30W-M1X/omalink`)
 >
-> **Latest Android APK (`v3.8.0`):** Download `app-release.apk` and `SHA256SUMS` from [GitHub Release v3.8.0](https://github.com/M30W-M1X/omalink/releases/tag/v3.8.0) and verify with `grep '  app-release.apk$' SHA256SUMS | sha256sum -c -`.
+> **Latest Android APK (`v3.9.0`):** Download `app-release.apk` and `SHA256SUMS` from [GitHub Release v3.9.0](https://github.com/M30W-M1X/omalink/releases/tag/v3.9.0) and verify with `grep '  app-release.apk$' SHA256SUMS | sha256sum -c -`.
 
 ---
 
@@ -53,20 +53,20 @@ See [AGENT_INSTALL.md](AGENT_INSTALL.md) for the full deterministic AI agent run
 
 ### Option 3 — Digest-Verified & Commit-Pinned Release Installer
 
-Download `install.sh` and `SHA256SUMS` for `v3.8.0`, verify the exact `install.sh` artifact against its published SHA-256 digest, inspect it, and run it pinned to the immutable 40-character commit SHA (`c4c6adf559b85d5ddd2a7a246d3fcd7c1e5998a5`):
+Download `install.sh` and `SHA256SUMS` for `v3.9.0`, verify the exact `install.sh` artifact against its published SHA-256 digest, inspect it, and run it pinned to the immutable 40-character commit SHA (`1e64df9f32b1b7468ddf91a5ddb4517c2ac4bc3a`):
 
 ```bash
-curl -fsSLO https://github.com/M30W-M1X/omalink/releases/download/v3.8.0/install.sh && \
-curl -fsSLO https://github.com/M30W-M1X/omalink/releases/download/v3.8.0/SHA256SUMS && \
-echo "486c6b4d2aff3950f1d9e4b49d66e4da98c46995645fbae20c98668baaae9e96  install.sh" | sha256sum -c - && \
+curl -fsSLO https://github.com/M30W-M1X/omalink/releases/download/v3.9.0/install.sh && \
+curl -fsSLO https://github.com/M30W-M1X/omalink/releases/download/v3.9.0/SHA256SUMS && \
+echo "c19a3105a47b326a94b00b9ffed966caa66c4a21c003675544ca0e8b1b4df40d  install.sh" | sha256sum -c - && \
 grep '  install.sh$' SHA256SUMS | sha256sum -c - && \
-bash install.sh --ref c4c6adf559b85d5ddd2a7a246d3fcd7c1e5998a5
+bash install.sh --ref 1e64df9f32b1b7468ddf91a5ddb4517c2ac4bc3a
 ```
 
 Before starting `omalink-bridge.service`, `install.sh` also verifies the SHA-256 digest of every runtime bridge and plugin file (`manifest.json`, `bridge/*.py`, `omarchy-plugin/*`).
 
 Useful installer flags:
-- `./install.sh --ref c4c6adf559b85d5ddd2a7a246d3fcd7c1e5998a5` — bind remote clone to an immutable 40-char commit SHA (default: `c4c6adf559b85d5ddd2a7a246d3fcd7c1e5998a5`, release `v3.8.0`)
+- `./install.sh --ref 1e64df9f32b1b7468ddf91a5ddb4517c2ac4bc3a` — bind remote clone to an immutable 40-char commit SHA (default: `1e64df9f32b1b7468ddf91a5ddb4517c2ac4bc3a`, release `v3.9.0`)
 - `./install.sh --json` — machine-readable JSON output (used by AI agents)
 - `./install.sh --check --json` — read-only health, service, plugin & tool diagnostics
 - `./install.sh --tls` — enable self-signed TLS 1.2+ with SHA-256 pinning (enabled by default)
@@ -80,10 +80,10 @@ No Python pip dependencies are required — the bridge runs on **Python 3.11+ st
 
 ## Pairing Your Android Phone
 
-1. Download `app-release.apk` and `SHA256SUMS` from [GitHub Release v3.8.0](https://github.com/M30W-M1X/omalink/releases/tag/v3.8.0) and verify the APK digest before installing:
+1. Download `app-release.apk` and `SHA256SUMS` from [GitHub Release v3.9.0](https://github.com/M30W-M1X/omalink/releases/tag/v3.9.0) and verify the APK digest before installing:
    ```bash
-   curl -fsSLO https://github.com/M30W-M1X/omalink/releases/download/v3.8.0/app-release.apk && \
-   curl -fsSLO https://github.com/M30W-M1X/omalink/releases/download/v3.8.0/SHA256SUMS && \
+   curl -fsSLO https://github.com/M30W-M1X/omalink/releases/download/v3.9.0/app-release.apk && \
+   curl -fsSLO https://github.com/M30W-M1X/omalink/releases/download/v3.9.0/SHA256SUMS && \
    grep '  app-release.apk$' SHA256SUMS | sha256sum -c -
    ```
 2. Click the **OmaLink badge** in your Omarchy top bar — it displays a live **QR code** by default (or run `./install.sh --show-pairing` in a local terminal).
@@ -118,9 +118,12 @@ No Python pip dependencies are required — the bridge runs on **Python 3.11+ st
   - **Full Phone Call Control & Auto-Pause Media:** **Accept** or **Decline** incoming phone calls directly from your Omarchy top bar while automatically pausing/resuming Spotify/MPRIS playback.
   - **Continuity Camera, Sketch Pad & Document Scanner:** Draw with finger or stylus on **Continuity Sketch** or snap a **Document Scan** straight to your Omarchy Wayland PNG clipboard (`Ctrl+V` anywhere), and stream live wireless **Continuity Camera** frames (`/ws/camera` + `v4l2loopback` support).
   - **Two-Way PipeWire Audio & Proximity Auto-Lock/Unlock:** Stream desktop audio to phone headphones (`/ws/audio`) **and** cast phone audio to desktop PipeWire speakers (**AirPlay Receiver**, `/ws/audio-in`), plus optional **Proximity Auto-Lock** when leaving LAN range and **Biometric Unlock** when you return.
+- **KDE Connect & Apple Continuity-Grade Zero-Drain Android Power Engine**
+  - **100% Event-Driven `ConnectivityManager.NetworkCallback`:** Zero blind reconnect loops! When you walk out onto mobile data (`5G`/`LTE`) without Tailscale or sit on unknown coffee-shop Wi-Fi, OmaLink hibernates (`0` timers, `0` sockets) and wakes instantaneously (`0 ms`) the moment your home Wi-Fi or Tailscale interface comes up.
+  - **Screen-Off IEEE 802.11 DTIM Radio Sleep & Doze Hibernation:** Freezes all background HTTP polling and disables client-initiated WebSocket pings (`pingInterval = null`) whenever your phone screen turns off (`ACTION_SCREEN_OFF`) or enters Android Doze — keeping the Wi-Fi radio asleep until a real push (`phone.ring`, `security.challenge`, `session.needs_response`) arrives, with zero `WakeLock`s.
 - **Interactive PTY Terminal, 2-Way File Explorer & Hardened Security**
   - Full login shell over WebSockets (`/ws/terminal`) with `xterm` and 2-way file browser/preview/Trash.
-  - **In-App Open-Source QR Scanner (ZXing)**, **Automatic LAN ↔ Tailscale Failover**, **Saved Multi-Host Switcher**, **Hardware-Backed AndroidKeyStore AES-GCM Token Vault**, **Dynamic Home Screen Widget**, and **Configurable Quick Settings Tile**.
+  - **Defense-in-Depth Security:** Pinned TLS 1.2+ across both LAN and Tailscale (`WizardTlsOverrides`), **Hardware-Backed AndroidKeyStore AES-256-GCM Token Vault (with key-bound AAD)**, `Os.fstat` UID confused-deputy protection on Android Share intents, single-use biometric challenge nonces on `system.unlock`, strict agent/`conversation_id` allowlists, ancestor-protected path blocklists (`~/.ssh`, `~/.gnupg`, `~/.config/omalink`, `/proc`), and request-bound confirmations for pairing, sharing, Reverse Handoff, AirDrop, and Phone Mirroring.
 
 ---
 

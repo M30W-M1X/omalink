@@ -44,6 +44,9 @@ class _OmarchyWizardAppState extends State<OmarchyWizardApp>
   bool _handoffDialogOpen = false;
   PendingPhoneHandoffRequest? _displayedHandoffRequest;
   BuildContext? _handoffDialogContext;
+  bool _mirrorDialogOpen = false;
+  PendingMirrorRequest? _displayedMirrorRequest;
+  BuildContext? _mirrorDialogContext;
   bool _isForeground = true;
 
   @override
@@ -183,6 +186,40 @@ class _OmarchyWizardAppState extends State<OmarchyWizardApp>
           return;
         }
         _showPhoneHandoffConfirmation(pendingHandoff);
+      });
+      return;
+    }
+
+    final pendingMirror = widget.client.pendingMirror;
+    if (_mirrorDialogOpen && _displayedMirrorRequest != null) {
+      final displayed = _displayedMirrorRequest!;
+      if (pendingMirror == null ||
+          !identical(pendingMirror, displayed) ||
+          !pendingMirror.matches(displayed)) {
+        widget.client.dismissPendingMirror(displayed);
+        final dCtx = _mirrorDialogContext;
+        _mirrorDialogContext = null;
+        if (dCtx != null && dCtx.mounted) {
+          Navigator.of(dCtx).pop(false);
+        }
+        return;
+      }
+    }
+
+    if (pendingMirror != null &&
+        !_mirrorDialogOpen &&
+        !_pairingDialogOpen &&
+        !_shareDialogOpen &&
+        !_handoffDialogOpen) {
+      _mirrorDialogOpen = true;
+      _displayedMirrorRequest = pendingMirror;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) {
+          _mirrorDialogOpen = false;
+          _displayedMirrorRequest = null;
+          return;
+        }
+        _showPhoneMirrorConfirmation(pendingMirror);
       });
     }
   }
@@ -408,6 +445,64 @@ class _OmarchyWizardAppState extends State<OmarchyWizardApp>
       await widget.client.confirmPendingPhoneHandoff(req);
     } else {
       widget.client.dismissPendingPhoneHandoff(req);
+    }
+    _checkPendingSecurityPrompts();
+  }
+
+  Future<void> _showPhoneMirrorConfirmation(PendingMirrorRequest req) async {
+    final ctx = _navKey.currentContext;
+    final current = widget.client.pendingMirror;
+    if (ctx == null ||
+        current == null ||
+        !identical(current, req) ||
+        !current.matches(req)) {
+      _mirrorDialogOpen = false;
+      _displayedMirrorRequest = null;
+      _mirrorDialogContext = null;
+      widget.client.dismissPendingMirror(req);
+      return;
+    }
+    final confirmed = await showDialog<bool>(
+      context: ctx,
+      barrierDismissible: false,
+      builder: (dialogCtx) {
+        _mirrorDialogContext = dialogCtx;
+        return AlertDialog(
+          backgroundColor: WizardColors.surfaceCard,
+          title: Text(
+            'Mirror Screen to Omarchy?',
+            style: TextStyle(color: WizardColors.textPrimary),
+          ),
+          content: Text(
+            'Your paired Omarchy desktop requested a live mirror stream of OmaLink while the app is open on screen.',
+            style: TextStyle(color: WizardColors.textMuted, fontSize: 13),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(dialogCtx).pop(false),
+              child: const Text('Deny'),
+            ),
+            FilledButton(
+              onPressed: () {
+                final latest = widget.client.pendingMirror;
+                final matchesDisplayed = latest != null &&
+                    identical(latest, req) &&
+                    latest.matches(req);
+                Navigator.of(dialogCtx).pop(matchesDisplayed);
+              },
+              child: const Text('Start Mirroring'),
+            ),
+          ],
+        );
+      },
+    );
+    _mirrorDialogContext = null;
+    _displayedMirrorRequest = null;
+    _mirrorDialogOpen = false;
+    if (confirmed == true) {
+      await widget.client.confirmPendingMirror(req);
+    } else {
+      widget.client.dismissPendingMirror(req);
     }
     _checkPendingSecurityPrompts();
   }

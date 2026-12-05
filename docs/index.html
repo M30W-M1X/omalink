@@ -533,8 +533,8 @@
             </div>
 
             <div class="hero-actions">
-              <a class="btn btn--primary" href="#install">Install v3.8.0</a>
-              <a class="btn btn--ghost" href="https://github.com/M30W-M1X/omalink/releases/tag/v3.8.0">Android APK</a>
+              <a class="btn btn--primary" href="#install">Install v3.9.0</a>
+              <a class="btn btn--ghost" href="https://github.com/M30W-M1X/omalink/releases/tag/v3.9.0">Android APK</a>
               <a class="btn btn--ghost" href="privacy.html">Privacy Policy</a>
             </div>
           </div>
@@ -706,11 +706,11 @@
       <div class="legend">
         <div class="row"><span class="key">A</span><span class="term">Pinned TLS 1.2+</span><span class="def">Self-signed TLS is enabled by default and verified with constant-time 64-hex SHA-256 certificate pinning on Android and loopback <span class="mono">cert.pem</span> verification on desktop.</span></div>
         <div class="row"><span class="key">B</span><span class="term">Header-First Auth</span><span class="def">256-bit cryptographically random bearer token (<span class="mono">secrets.token_urlsafe(32)</span>) verified with <span class="mono">hmac.compare_digest</span> before reading any HTTP body, with IPv6 <span class="mono">/64</span> rate limiting.</span></div>
-        <div class="row"><span class="key">C</span><span class="term">Request-Bound Prompts</span><span class="def">Android pairing deep links and share handoffs require explicit confirmation bound to the exact displayed request and discard it if the pending item changes.</span></div>
-        <div class="row"><span class="key">D</span><span class="term">Per-Connection Clip ID</span><span class="def">Top-bar <strong>Send Clip</strong> binds to a unique 128-bit per-connection <span class="mono">client_id</span>, sends only the current clipboard text (no history fallback), and strictly honors Android's <span class="mono">autoSyncClipboard</span> toggle.</span></div>
-        <div class="row"><span class="key">E</span><span class="term">Safe File &amp; URI Bounds</span><span class="def">No-follow symlink handling, sensitive path blocklist (<span class="mono">~/.ssh</span>, <span class="mono">~/.gnupg</span>, <span class="mono">~/.config/omalink</span>), URI scheme allowlist, and a 2&nbsp;MB WebSocket frame cap.</span></div>
-        <div class="row"><span class="key">F</span><span class="term">Digest-Verified Releases</span><span class="def">Standalone installer binds to an immutable 40-char commit SHA, verifies all 11 runtime files via <span class="mono">sha256sum</span> before starting, and ships release <span class="mono">SHA256SUMS</span>.</span></div>
-        <div class="row"><span class="key">G</span><span class="term">Zero Cloud Backup</span><span class="def"><span class="mono">android:allowBackup="false"</span> prevents pairing tokens from leaving your device via cloud backups. Full source under the MIT License.</span></div>
+        <div class="row"><span class="key">C</span><span class="term">Request-Bound Prompts</span><span class="def">Android pairing deep links, share handoffs, Reverse Handoff URLs, AirDrop offers, and Phone Mirroring require explicit confirmation bound to the exact displayed request, plus <span class="mono">Os.fstat</span> UID confused-deputy checks.</span></div>
+        <div class="row"><span class="key">D</span><span class="term">Per-Connection Client ID</span><span class="def">Top-bar Continuity actions bind to a unique 128-bit per-connection <span class="mono">client_id</span>, redact pairing secrets from clipboard sync, and strictly honor Android's <span class="mono">autoSyncClipboard</span> toggle.</span></div>
+        <div class="row"><span class="key">E</span><span class="term">Safe Exec, File &amp; Unlock</span><span class="def">Allowlisted agents &amp; <span class="mono">conversation_id</span>s, single-use biometric challenge nonces for <span class="mono">system.unlock</span>, ancestor-aware sensitive path blocklist (<span class="mono">~/.ssh</span>, <span class="mono">~/.gnupg</span>, <span class="mono">~/.config/omalink</span>, <span class="mono">/proc</span>), and a 2&nbsp;MB WebSocket frame cap.</span></div>
+        <div class="row"><span class="key">F</span><span class="term">Digest-Verified Releases</span><span class="def">Standalone installer binds to an immutable 40-char commit SHA, verifies all 12 runtime files via <span class="mono">sha256sum</span> before starting, and ships release <span class="mono">SHA256SUMS</span>.</span></div>
+        <div class="row"><span class="key">G</span><span class="term">Zero-Drain Power &amp; Vault</span><span class="def">KDE Connect-style <span class="mono">NetworkCallback</span> hibernation + screen-off DTIM radio sleep (zero <span class="mono">WakeLock</span>s), AndroidKeyStore AES-256-GCM AAD vault, and <span class="mono">android:allowBackup="false"</span>.</span></div>
       </div>
     </div>
   </section>
@@ -728,18 +728,18 @@
       </div>
 
       <div class="codeblock">
-        <div class="h"><span>Option 2 &middot; Digest-Verified &amp; Commit-Pinned Standalone Installer (v3.8.0)</span><button class="copy" data-copy="#opt2cmd" type="button">Copy</button></div>
-        <pre id="opt2cmd">curl -fsSLO https://github.com/M30W-M1X/omalink/releases/download/v3.8.0/install.sh &amp;&amp; \
-curl -fsSLO https://github.com/M30W-M1X/omalink/releases/download/v3.8.0/SHA256SUMS &amp;&amp; \
-echo "486c6b4d2aff3950f1d9e4b49d66e4da98c46995645fbae20c98668baaae9e96  install.sh" | sha256sum -c - &amp;&amp; \
+        <div class="h"><span>Option 2 &middot; Digest-Verified &amp; Commit-Pinned Standalone Installer (v3.9.0)</span><button class="copy" data-copy="#opt2cmd" type="button">Copy</button></div>
+        <pre id="opt2cmd">curl -fsSLO https://github.com/M30W-M1X/omalink/releases/download/v3.9.0/install.sh &amp;&amp; \
+curl -fsSLO https://github.com/M30W-M1X/omalink/releases/download/v3.9.0/SHA256SUMS &amp;&amp; \
+echo "c19a3105a47b326a94b00b9ffed966caa66c4a21c003675544ca0e8b1b4df40d  install.sh" | sha256sum -c - &amp;&amp; \
 grep '  install.sh$' SHA256SUMS | sha256sum -c - &amp;&amp; \
-bash install.sh --ref c4c6adf559b85d5ddd2a7a246d3fcd7c1e5998a5</pre>
+bash install.sh --ref 1e64df9f32b1b7468ddf91a5ddb4517c2ac4bc3a</pre>
       </div>
 
       <div class="codeblock">
-        <div class="h"><span>Android Companion APK &middot; Verify Against Release SHA256SUMS (v3.8.0) &middot; Obtainium-Ready</span><button class="copy" data-copy="#apkcmd" type="button">Copy</button></div>
-        <pre id="apkcmd">curl -fsSLO https://github.com/M30W-M1X/omalink/releases/download/v3.8.0/app-release.apk &amp;&amp; \
-curl -fsSLO https://github.com/M30W-M1X/omalink/releases/download/v3.8.0/SHA256SUMS &amp;&amp; \
+        <div class="h"><span>Android Companion APK &middot; Verify Against Release SHA256SUMS (v3.9.0) &middot; Obtainium-Ready</span><button class="copy" data-copy="#apkcmd" type="button">Copy</button></div>
+        <pre id="apkcmd">curl -fsSLO https://github.com/M30W-M1X/omalink/releases/download/v3.9.0/app-release.apk &amp;&amp; \
+curl -fsSLO https://github.com/M30W-M1X/omalink/releases/download/v3.9.0/SHA256SUMS &amp;&amp; \
 grep '  app-release.apk$' SHA256SUMS | sha256sum -c -</pre>
       </div>
 

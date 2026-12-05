@@ -30,7 +30,18 @@ class WizardQuickTileService : TileService() {
 
     override fun onClick() {
         super.onClick()
+        if (isLocked) {
+            unlockAndRun { dispatchTileAction() }
+            return
+        }
+        dispatchTileAction()
+    }
+
+    private fun dispatchTileAction() {
         val (action, _) = readTileConfig(applicationContext)
+        if (action == "system.unlock") {
+            return
+        }
         qsTile?.apply {
             state = Tile.STATE_ACTIVE
             updateTile()
@@ -108,8 +119,11 @@ class WizardQuickTileService : TileService() {
             if (conn !is HttpsURLConnection || tlsFp.trim().length != 64) {
                 return false
             }
+            val cleanExpectedHost = host.trim().trim('[', ']')
             conn.sslSocketFactory = buildPinnedSslContext(tlsFp).socketFactory
-            conn.setHostnameVerifier { hostname, _ -> hostname == host }
+            conn.setHostnameVerifier { hostname, _ ->
+                hostname.trim().trim('[', ']').equals(cleanExpectedHost, ignoreCase = true)
+            }
             return true
         }
 

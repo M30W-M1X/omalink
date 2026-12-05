@@ -14,7 +14,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   bridge-tests:
@@ -35,6 +35,8 @@ jobs:
   android-build:
     name: Flutter Test & Android APK
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -72,6 +74,9 @@ jobs:
           if [[ -n "${OMALINK_KEYSTORE_BASE64:-}" ]]; then
             printf '%s' "$OMALINK_KEYSTORE_BASE64" | base64 --decode > "${RUNNER_TEMP}/omalink-release.jks"
             echo "OMALINK_KEYSTORE_PATH=${RUNNER_TEMP}/omalink-release.jks" >> "$GITHUB_ENV"
+          elif [[ "${GITHUB_REF:-}" == refs/tags/v* ]]; then
+            echo "::error::Refusing to publish an unsigned/debug-signed APK on a version tag; configure OMALINK_KEYSTORE_* secrets."
+            exit 1
           fi
 
       - name: Build Android release APK

@@ -173,32 +173,38 @@ Panel {
   }
 
   function sendDroppedFile(rawUrl) {
-    if (helperPath === "" || copyProc.running || !rawUrl) return
+    if (helperPath === "" || copyProc.running || !rawUrl || root.phoneClientId === "") return
     var localPath = decodeURIComponent(String(rawUrl).replace(/^file:\/\//, "")).trim()
     if (localPath === "") return
-    var cmd = ["python3", helperPath, "--port", String(bridgePort), "--send-file", localPath]
-    if (root.connectedClients === 1 && root.phoneClientId !== "") {
-      cmd.push("--target-client-id", root.phoneClientId)
-    }
-    copyProc.command = cmd
+    copyProc.command = [
+      "python3", helperPath, "--port", String(bridgePort),
+      "--send-file", localPath,
+      "--target-client-id", root.phoneClientId
+    ]
     copyProc.running = true
   }
 
   function sendCallAction(act) {
     if (helperPath === "" || copyProc.running) return
-    copyProc.command = ["python3", helperPath, "--port", String(bridgePort), "--call-action", act]
+    var cmd = ["python3", helperPath, "--port", String(bridgePort), "--call-action", act]
+    if (root.phoneClientId !== "") cmd.push("--target-client-id", root.phoneClientId)
+    copyProc.command = cmd
     copyProc.running = true
   }
 
   function triggerHotspot() {
     if (helperPath === "" || copyProc.running) return
-    copyProc.command = ["python3", helperPath, "--port", String(bridgePort), "--hotspot"]
+    var cmd = ["python3", helperPath, "--port", String(bridgePort), "--hotspot"]
+    if (root.phoneClientId !== "") cmd.push("--target-client-id", root.phoneClientId)
+    copyProc.command = cmd
     copyProc.running = true
   }
 
   function mirrorPhone() {
     if (helperPath === "" || copyProc.running) return
-    copyProc.command = ["python3", helperPath, "--port", String(bridgePort), "--mirror-phone"]
+    var cmd = ["python3", helperPath, "--port", String(bridgePort), "--mirror-phone"]
+    if (root.phoneClientId !== "") cmd.push("--target-client-id", root.phoneClientId)
+    copyProc.command = cmd
     copyProc.running = true
   }
 

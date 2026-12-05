@@ -84,17 +84,25 @@ bool _constantTimeEquals(String a, String b) {
   return diff == 0;
 }
 
-/// Strictly verifies a self-signed certificate against an exact host, optional port,
-/// and non-empty 64-hex-character SHA-256 DER fingerprint.
+String _normHost(String h) => h.trim().replaceAll('[', '').replaceAll(']', '').toLowerCase();
+
+/// Strictly verifies a self-signed certificate against an exact host (or paired Tailscale alt host),
+/// optional port, and non-empty 64-hex-character SHA-256 DER fingerprint.
 bool verifyPinnedCertificate({
   required Uint8List derBytes,
   required String host,
   required int port,
   required String allowedHost,
+  String allowedAltHost = '',
   int? allowedPort,
   required String pinnedSha256,
 }) {
-  if (allowedHost.trim().isEmpty || host != allowedHost.trim()) return false;
+  final cleanHost = _normHost(host);
+  final cleanPrimary = _normHost(allowedHost);
+  final cleanAlt = _normHost(allowedAltHost);
+  final hostMatches = (cleanPrimary.isNotEmpty && cleanHost == cleanPrimary) ||
+      (cleanAlt.isNotEmpty && cleanHost == cleanAlt);
+  if (!hostMatches) return false;
   if (allowedPort != null && port != allowedPort) return false;
   final expected = pinnedSha256.trim().toLowerCase();
   if (!_sha256HexPattern.hasMatch(expected)) return false;
@@ -106,10 +114,12 @@ class WizardTlsOverrides extends HttpOverrides {
   WizardTlsOverrides({
     required this.allowedHost,
     required this.pinnedSha256,
+    this.allowedAltHost = '',
     this.allowedPort,
   });
 
   final String allowedHost;
+  final String allowedAltHost;
   final String pinnedSha256;
   final int? allowedPort;
 
@@ -122,6 +132,7 @@ class WizardTlsOverrides extends HttpOverrides {
         host: host,
         port: port,
         allowedHost: allowedHost,
+        allowedAltHost: allowedAltHost,
         allowedPort: allowedPort,
         pinnedSha256: pinnedSha256,
       );

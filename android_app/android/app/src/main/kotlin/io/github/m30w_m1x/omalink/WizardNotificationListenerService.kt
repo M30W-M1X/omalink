@@ -42,8 +42,13 @@ class WizardNotificationListenerService : NotificationListenerService() {
             "com.android.server.telecom",
         )
 
+        private const val REPLY_TTL_MS = 15 * 60 * 1000L
+
         fun sendInlineReply(context: Context, replyId: String, message: String): Boolean {
-            val target = replyTargets[replyId] ?: return false
+            val target = replyTargets.remove(replyId) ?: return false
+            if ((System.currentTimeMillis() - target.createdAt) > REPLY_TTL_MS) {
+                return false
+            }
             return try {
                 val intent = Intent()
                 val bundle = Bundle().apply {
@@ -108,7 +113,7 @@ class WizardNotificationListenerService : NotificationListenerService() {
         val token = SecureTokenStore.readToken(applicationContext)
         val useTls = (prefs.all["flutter.wizard_use_tls"] as? Boolean) ?: true
         val tlsFp = (prefs.all["flutter.wizard_tls_fingerprint"] as? String)?.trim() ?: ""
-        if (host.isEmpty()) return
+        if (host.isEmpty() || token.isEmpty()) return
 
         val isMessage = categoryRaw == Notification.CATEGORY_MESSAGE ||
             categoryRaw == Notification.CATEGORY_SOCIAL ||

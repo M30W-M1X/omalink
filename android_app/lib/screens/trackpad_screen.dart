@@ -118,7 +118,12 @@ class _TrackpadScreenState extends State<TrackpadScreen> {
       return;
     }
     final ok = await ContinuityService.instance.startGyroPointer((dx, dy) {
-      _send({'type': 'move', 'dx': dx * _sensitivity, 'dy': dy * _sensitivity});
+      _send({
+        'type': 'pointer',
+        'action': 'relative',
+        'dx': dx * _sensitivity,
+        'dy': dy * _sensitivity,
+      });
     });
     if (mounted) {
       setState(() => _gyroLaser = ok);

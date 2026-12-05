@@ -158,13 +158,15 @@ class _ContinuityScreenState extends State<ContinuityScreen>
                         ),
                         FilledButton(
                           onPressed: () async {
+                            final expectedOffer = client.incomingFileOffer;
+                            if (expectedOffer == null) return;
                             final messenger = ScaffoldMessenger.of(context);
-                            final saved = await client.acceptIncomingFileOffer();
+                            final saved = await client.acceptIncomingFileOffer(expectedOffer);
                             if (!mounted) return;
                             messenger.showSnackBar(
                               SnackBar(
                                 content: Text(
-                                  saved != null ? 'Saved to $saved' : 'File download failed',
+                                  saved != null ? 'Saved to $saved' : 'File download cancelled or failed',
                                 ),
                               ),
                             );
@@ -268,6 +270,21 @@ class _ContinuityScreenState extends State<ContinuityScreen>
                         value: settings.relayCalls,
                         onChanged: (v) => unawaited(
                           client.updateRelayPreferences(relayCalls: v),
+                        ),
+                      ),
+                      SwitchListTile(
+                        contentPadding: EdgeInsets.zero,
+                        title: Text(
+                          'Allow Answering Calls from Desktop',
+                          style: TextStyle(color: WizardColors.textPrimary, fontSize: 13),
+                        ),
+                        subtitle: Text(
+                          'Lets the Omarchy top bar answer ringing calls (declining calls is always allowed when call popups are on).',
+                          style: TextStyle(color: WizardColors.textMuted, fontSize: 11),
+                        ),
+                        value: settings.allowRemoteCallAnswer,
+                        onChanged: (v) => unawaited(
+                          client.updateRelayPreferences(allowRemoteCallAnswer: v),
                         ),
                       ),
                       const SizedBox(height: 6),

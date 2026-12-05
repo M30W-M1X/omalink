@@ -52,6 +52,7 @@ object SecureTokenStore {
         return try {
             val cipher = Cipher.getInstance("AES/GCM/NoPadding")
             cipher.init(Cipher.ENCRYPT_MODE, key)
+            cipher.updateAAD(prefKey.toByteArray(Charsets.UTF_8))
             val iv = cipher.iv
             val ct = cipher.doFinal(clean.toByteArray(Charsets.UTF_8))
             val combined = ByteArray(1 + iv.size + ct.size)
@@ -71,16 +72,31 @@ object SecureTokenStore {
         val encoded = prefs.getString(prefKey, null) ?: return null
         if (encoded.isEmpty()) return null
         val key = getOrCreateKey() ?: return null
-        return try {
-            val combined = Base64.decode(encoded, Base64.NO_WRAP)
-            if (combined.size <= 14) return null
-            val ivLen = combined[0].toInt() and 0xFF
-            if (ivLen !in 12..16 || combined.size <= 1 + ivLen) return null
-            val iv = combined.copyOfRange(1, 1 + ivLen)
-            val ct = combined.copyOfRange(1 + ivLen, combined.size)
+        val combined = try {
+            Base64.decode(encoded, Base64.NO_WRAP)
+        } catch (_: Exception) {
+            return null
+        }
+        if (combined.size <= 14) return null
+        val ivLen = combined[0].toInt() and 0xFF
+        if (ivLen !in 12..16 || combined.size <= 1 + ivLen) return null
+        val iv = combined.copyOfRange(1, 1 + ivLen)
+        val ct = combined.copyOfRange(1 + ivLen, combined.size)
+        // Decrypt with key-bound AAD first; migrate legacy pre-AAD ciphertexts seamlessly
+        try {
             val cipher = Cipher.getInstance("AES/GCM/NoPadding")
             cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, iv))
-            String(cipher.doFinal(ct), Charsets.UTF_8).trim()
+            cipher.updateAAD(prefKey.toByteArray(Charsets.UTF_8))
+            return String(cipher.doFinal(ct), Charsets.UTF_8).trim()
+        } catch (_: Exception) {}
+        return try {
+            val legacyCipher = Cipher.getInstance("AES/GCM/NoPadding")
+            legacyCipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, iv))
+            val plain = String(legacyCipher.doFinal(ct), Charsets.UTF_8).trim()
+            if (plain.isNotEmpty()) {
+                saveEncryptedString(context, prefKey, plain)
+            }
+            plain
         } catch (_: Exception) {
             null
         }

@@ -7,6 +7,7 @@ import glob
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import signal
 import sqlite3
@@ -14,6 +15,9 @@ import subprocess
 import time
 from typing import Any
 from urllib.parse import unquote, urlparse
+
+import omarchy_desktop
+import omarchy_files
 
 
 def _parse_workspace_uri(raw_uris: str) -> str:
@@ -756,27 +760,62 @@ def read_session_transcript(
     return {"ok": False, "error": f"Unsupported agent: {agent}", "messages": []}
 
 
-def send_to_live_terminal(window_address: str, text: str, submit: bool = True) -> dict[str, Any]:
-    """Focus a session's Hyprland terminal window and type a reply via wtype."""
+def send_to_live_terminal(
+    window_address: str,
+    text: str,
+    submit: bool = True,
+    session_id: str = "",
+) -> dict[str, Any]:
+    """Focus a verified agent session Hyprland terminal window and type a reply via wtype."""
     addr = window_address.strip()
-    if not addr or not addr.startswith("0x"):
+    if not re.fullmatch(r"0x[0-9a-fA-F]{1,16}", addr):
         return {"ok": False, "error": "Invalid Hyprland window address"}
     if not shutil.which("hyprctl") or not shutil.which("wtype"):
         return {"ok": False, "error": "hyprctl and wtype are required for live terminal input"}
+
+    # Verify the target window belongs to a known open agent session before typing
+    open_map = _scan_open_agy_processes()
+    allowed_addrs = {
+        str(info.get("window_address", "")).strip().lower()
+        for sid, info in open_map.items()
+        if (not session_id or sid == session_id) and info.get("window_address")
+    }
+    if addr.lower() not in allowed_addrs:
+        return {"ok": False, "error": "Window address is not an active agent terminal session"}
+
+    env = omarchy_desktop.resolve_wayland_env()
     try:
         subprocess.run(
             ["hyprctl", "dispatch", "focuswindow", f"address:{addr}"],
             check=True,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
+            env=env,
             timeout=2.0,
         )
         time.sleep(0.14)
+        # Confirm Hyprland actually focused the target window so we never type blindly
+        active_res = subprocess.run(
+            ["hyprctl", "activewindow", "-j"],
+            capture_output=True,
+            text=True,
+            env=env,
+            timeout=1.5,
+            check=False,
+        )
+        active_addr = ""
+        if active_res.returncode == 0 and active_res.stdout.strip():
+            parsed_win = json.loads(active_res.stdout)
+            if isinstance(parsed_win, dict):
+                active_addr = str(parsed_win.get("address", "")).strip().lower()
+        if active_addr != addr.lower():
+            return {"ok": False, "error": "Could not focus target session window safely"}
+
         if text:
-            subprocess.run(["wtype", "--", text], check=True, timeout=3.0)
+            subprocess.run(["wtype", "--", text], check=True, env=env, timeout=3.0)
         if submit:
             time.sleep(0.05)
-            subprocess.run(["wtype", "-k", "Return"], check=True, timeout=2.0)
+            subprocess.run(["wtype", "-k", "Return"], check=True, env=env, timeout=2.0)
         return {"ok": True, "message": "Sent reply directly to live terminal window"}
     except Exception as exc:
         return {"ok": False, "error": f"Failed to send to terminal: {exc}"}
@@ -845,14 +884,17 @@ def read_workspace_git_diff(workspace: str, max_diff_chars: int = 32000) -> dict
     ws_raw = workspace.strip()
     if not ws_raw:
         return {"ok": False, "error": "Workspace path is required"}
-    ws = Path(ws_raw).expanduser().resolve()
+    try:
+        ws = omarchy_files._check_path_allowed(Path(ws_raw).expanduser().resolve())
+    except PermissionError as exc:
+        return {"ok": False, "error": str(exc)}
     if not ws.is_dir() or not shutil.which("git"):
         return {"ok": False, "error": "Workspace is not an accessible git repository"}
 
     def _git(*args: str, timeout: float = 3.0) -> tuple[int, str]:
         try:
             proc = subprocess.run(
-                ["git", "-C", str(ws), *args],
+                ["git", "-c", "core.fsmonitor=false", "-C", str(ws), *args],
                 capture_output=True,
                 text=True,
                 timeout=timeout,
@@ -912,11 +954,16 @@ def run_workspace_git_action(
     message: str = "",
 ) -> dict[str, Any]:
     """Run an allowlisted safe git action (`revert_file`, `stage_all`, `commit`) inside a workspace."""
-    ws = Path(workspace.strip()).expanduser().resolve()
+    try:
+        ws = omarchy_files._check_path_allowed(Path(workspace.strip()).expanduser().resolve())
+    except PermissionError as exc:
+        return {"ok": False, "error": str(exc)}
     if not ws.is_dir() or not shutil.which("git"):
         return {"ok": False, "error": "Workspace is not an accessible git repository"}
 
     act = action.strip().lower()
+    if act in {"stage_all", "commit"} and ws == Path.home().resolve():
+        return {"ok": False, "error": "Refusing bulk git stage/commit directly in $HOME"}
     if act == "revert_file":
         clean_rel = rel_path.strip()
         if not clean_rel or clean_rel.startswith("-") or ".." in Path(clean_rel).parts:
@@ -924,10 +971,11 @@ def run_workspace_git_action(
         target = (ws / clean_rel).resolve()
         try:
             target.relative_to(ws)
-        except ValueError:
-            return {"ok": False, "error": "Path escapes workspace"}
+            omarchy_files._check_path_allowed(target)
+        except (ValueError, PermissionError):
+            return {"ok": False, "error": "Path escapes workspace or is restricted"}
         proc = subprocess.run(
-            ["git", "-C", str(ws), "checkout", "--", clean_rel],
+            ["git", "-c", "core.fsmonitor=false", "-C", str(ws), "checkout", "--", clean_rel],
             capture_output=True,
             text=True,
             timeout=5.0,
@@ -973,9 +1021,12 @@ def run_workspace_git_action(
 
 def create_isolated_worktree(workspace: str, label: str = "") -> dict[str, Any]:
     """Create a clean isolated git worktree under `<repo>/.omalink-worktrees/` for parallel agent runs."""
-    ws = Path(workspace.strip()).expanduser().resolve()
-    if not ws.is_dir() or not shutil.which("git"):
-        return {"ok": False, "error": "Workspace is not an accessible git repository"}
+    try:
+        ws = omarchy_files._check_path_allowed(Path(workspace.strip()).expanduser().resolve())
+    except PermissionError as exc:
+        return {"ok": False, "error": str(exc)}
+    if ws == Path.home().resolve() or not ws.is_dir() or not shutil.which("git"):
+        return {"ok": False, "error": "Workspace is not an accessible project git repository"}
     slug_src = "".join(ch if ch.isalnum() else "-" for ch in label.lower()).strip("-")[:24] or "spell"
     slug = f"{slug_src}-{int(time.time()) % 100000}"
     wt_root = ws / ".omalink-worktrees"

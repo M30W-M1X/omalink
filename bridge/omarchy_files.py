@@ -5,8 +5,10 @@ from __future__ import annotations
 
 import asyncio
 import os
+import secrets
 import shutil
 import subprocess
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -35,21 +37,38 @@ def _bookmarks() -> list[dict[str, str]]:
     ]
 
 
-def _check_path_allowed(target: Path) -> Path:
-    """Block sensitive credential and service directories from remote file API access."""
+def _blocked_roots() -> tuple[Path, ...]:
     home = Path.home().resolve()
     xdg_cfg = Path(os.environ.get("XDG_CONFIG_HOME") or (home / ".config")).resolve()
-    blocked_roots = (
+    xdg_run = Path(os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}")
+    return (
         home / ".ssh",
         home / ".gnupg",
+        home / ".aws",
+        home / ".kube",
+        home / ".password-store",
+        home / ".netrc",
+        home / ".git-credentials",
+        home / ".claude",
+        home / ".gemini",
+        home / ".codex",
+        home / ".local" / "share" / "keyrings",
         xdg_cfg / "omalink",
         xdg_cfg / "omarchy-wizard",
         xdg_cfg / "systemd",
+        xdg_run / "omalink",
+        Path("/proc"),
+        Path("/sys"),
+        Path("/dev"),
         Path("/etc/shadow"),
         Path("/etc/gshadow"),
         Path("/root"),
     )
-    for b in blocked_roots:
+
+
+def _check_path_allowed(target: Path) -> Path:
+    """Block sensitive credential and service directories from remote file API access."""
+    for b in _blocked_roots():
         try:
             b_res = b.resolve()
         except OSError:
@@ -57,6 +76,17 @@ def _check_path_allowed(target: Path) -> Path:
         if target == b_res or b_res in target.parents:
             raise PermissionError(f"Access to sensitive path is restricted: {target.name}")
     return target
+
+
+def _check_not_ancestor_of_blocked(target: Path) -> None:
+    """Reject destructive operations (rename/trash) on parent directories of protected roots (e.g. ~/.config)."""
+    for b in _blocked_roots():
+        try:
+            b_res = b.resolve()
+        except OSError:
+            b_res = b
+        if target in b_res.parents:
+            raise PermissionError(f"Refusing to modify directory containing protected paths: {target.name}")
 
 
 def _resolve_existing_path(raw_path: str | None, *, fallback_home: bool = False) -> Path:
@@ -202,6 +232,8 @@ def rename_entry_sync(raw_path: str, new_name: str) -> dict[str, Any]:
     target = _resolve_entry_no_follow(raw_path)
     if not os.path.lexists(target):
         raise FileNotFoundError(f"Entry not found: {raw_path}")
+    if not target.is_symlink():
+        _check_not_ancestor_of_blocked(target)
     safe_name = _safe_child_name(new_name)
     dest = target.parent / safe_name
     if os.path.lexists(dest):
@@ -215,7 +247,7 @@ def open_on_desktop_sync(raw_path: str) -> dict[str, Any]:
     if not target.exists():
         raise FileNotFoundError(f"Entry not found: {raw_path}")
     subprocess.Popen(
-        ["xdg-open", str(target)],
+        ["xdg-open", "--", str(target)],
         stdin=subprocess.DEVNULL,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
@@ -230,6 +262,8 @@ def trash_entry_sync(raw_path: str) -> dict[str, Any]:
         raise FileNotFoundError(f"Entry not found: {raw_path}")
     if target == Path.home().resolve() or target == Path("/"):
         raise ValueError("Refusing to trash root or home directory")
+    if not target.is_symlink():
+        _check_not_ancestor_of_blocked(target)
     if not shutil.which("gio"):
         raise RuntimeError("gio trash is unavailable on this host")
     res = subprocess.run(["gio", "trash", "--", str(target)], capture_output=True, text=True, timeout=5.0)
@@ -389,24 +423,41 @@ def prepare_airdrop_target_sync(raw_path: str) -> Path:
     cache_base = Path(os.environ.get("XDG_CACHE_HOME") or (Path.home() / ".cache")) / "omalink" / "airdrop"
     cache_base.mkdir(parents=True, exist_ok=True)
     os.chmod(cache_base, 0o700)
-    zip_path = cache_base / f"{resolved.name}.zip"
+    # Prune stale temporary AirDrop archives (>15 minutes old) so disk usage stays bounded
+    now_ts = time.time()
+    for existing_zip in cache_base.glob("*.zip"):
+        try:
+            if existing_zip.is_symlink() or (now_ts - existing_zip.stat().st_mtime) > 900:
+                existing_zip.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+    tmp_zip = cache_base / f".{resolved.name}-{secrets.token_hex(6)}.zip.tmp"
+    final_zip = cache_base / f"{resolved.name}.zip"
+    fd = os.open(str(tmp_zip), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     total_bytes = 0
-    with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
-        for dirpath, dirnames, filenames in os.walk(resolved, followlinks=False):
-            dirnames[:] = [d for d in sorted(dirnames) if not (Path(dirpath) / d).is_symlink()]
-            for fname in sorted(filenames):
-                fp = Path(dirpath) / fname
-                if fp.is_symlink() or not fp.is_file():
-                    continue
-                _check_path_allowed(fp.resolve())
-                st_size = fp.stat().st_size
-                total_bytes += st_size
-                if total_bytes > MAX_TRANSFER_BYTES:
-                    zip_path.unlink(missing_ok=True)
-                    raise ValueError("Folder exceeds 40 MB AirDrop limit")
-                zf.write(fp, arcname=str(fp.relative_to(resolved)))
-    os.chmod(zip_path, 0o600)
-    return zip_path
+    try:
+        with os.fdopen(fd, "wb") as raw_out:
+            with zipfile.ZipFile(raw_out, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+                for dirpath, dirnames, filenames in os.walk(resolved, followlinks=False):
+                    dirnames[:] = [d for d in sorted(dirnames) if not (Path(dirpath) / d).is_symlink()]
+                    for fname in sorted(filenames):
+                        fp = Path(dirpath) / fname
+                        if fp.is_symlink() or not fp.is_file():
+                            continue
+                        _check_path_allowed(fp.resolve())
+                        st_size = fp.stat().st_size
+                        total_bytes += st_size
+                        if total_bytes > MAX_TRANSFER_BYTES:
+                            raise ValueError("Folder exceeds 40 MB AirDrop limit")
+                        zf.write(fp, arcname=str(fp.relative_to(resolved)))
+        os.chmod(tmp_zip, 0o600)
+        os.replace(tmp_zip, final_zip)
+        os.chmod(final_zip, 0o600)
+        return final_zip
+    except Exception:
+        tmp_zip.unlink(missing_ok=True)
+        raise
 
 
 async def save_uploaded_file(

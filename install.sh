@@ -1,21 +1,21 @@
 #!/usr/bin/env bash
 # OmaLink installer for humans and AI coding agents running inside Omarchy Linux.
-# Defaults to an immutable 40-char commit SHA (v3.8.0), verifies runtime file SHA-256 digests,
+# Defaults to an immutable 40-char commit SHA (v3.9.0), verifies runtime file SHA-256 digests,
 # and enables TLS 1.2+ encryption with SHA-256 certificate pinning.
 #
 # Recommended usage (download from release with SHA256SUMS, verify digest, then run):
-#   curl -fsSLO https://github.com/M30W-M1X/omalink/releases/download/v3.8.0/install.sh && \
-#   curl -fsSLO https://github.com/M30W-M1X/omalink/releases/download/v3.8.0/SHA256SUMS && \
+#   curl -fsSLO https://github.com/M30W-M1X/omalink/releases/download/v3.9.0/install.sh && \
+#   curl -fsSLO https://github.com/M30W-M1X/omalink/releases/download/v3.9.0/SHA256SUMS && \
 #   grep '  install.sh$' SHA256SUMS | sha256sum -c - && \
-#   bash install.sh --ref c4c6adf559b85d5ddd2a7a246d3fcd7c1e5998a5
+#   bash install.sh --ref 1e64df9f32b1b7468ddf91a5ddb4517c2ac4bc3a
 #
 # Or from a local checkout (such as `omarchy plugin add`):
 #   ./install.sh --json
 #   ./install.sh --check --json
 set -euo pipefail
 
-RELEASE_TAG="v3.8.0"
-DEFAULT_COMMIT_SHA="c4c6adf559b85d5ddd2a7a246d3fcd7c1e5998a5"
+RELEASE_TAG="v3.9.0"
+DEFAULT_COMMIT_SHA="1e64df9f32b1b7468ddf91a5ddb4517c2ac4bc3a"
 DEFAULT_REF="$DEFAULT_COMMIT_SHA"
 REPO_URL="${OMALINK_REPO:-https://github.com/M30W-M1X/omalink.git}"
 RELEASES_URL="https://github.com/M30W-M1X/omalink/releases/tag/${RELEASE_TAG}"
@@ -54,9 +54,9 @@ Install, verify, or uninstall the OmaLink companion bridge service and Omarchy t
 Options:
   --dir PATH           Repository/install directory (auto-detected if run from repo;
                        otherwise defaults to ~/.local/share/omalink)
-  --ref COMMIT_SHA     Immutable 40-char commit SHA (or verified release tag v3.8.0)
+  --ref COMMIT_SHA     Immutable 40-char commit SHA (or verified release tag v3.9.0)
                        to install when cloning remotely
-                       (default: c4c6adf559b85d5ddd2a7a246d3fcd7c1e5998a5)
+                       (default: 1e64df9f32b1b7468ddf91a5ddb4517c2ac4bc3a)
   --allow-mutable      Explicitly allow a mutable git ref or locally modified files (not recommended)
   --port PORT          Bridge listen port (default: 7842)
   --tls                Enable self-signed TLS encryption on the bridge service (default)
@@ -88,6 +88,10 @@ while [[ $# -gt 0 ]]; do
       ;;
     --port)
       PORT="${2:?--port requires a number}"
+      if [[ ! "$PORT" =~ ^[0-9]+$ ]] || (( PORT < 1024 || PORT > 65535 )); then
+        echo "[omalink] ERROR: --port must be an integer between 1024 and 65535 (got '$PORT')" >&2
+        exit 2
+      fi
       shift 2
       ;;
     --tls)
@@ -177,17 +181,17 @@ verify_runtime_digests() {
   command -v sha256sum >/dev/null 2>&1 || die "sha256sum is required to verify runtime artifact integrity."
   if ! (
     cd "$target_dir" && sha256sum -c --status <<'EOF_SHA256'
-8cf715ef483aea9a76bb6e12ceb0286e9f7edb16e088d85ec35106b236c8d47b  manifest.json
-ba8dd931efd217a6418c5e678b71c94df96d247bec560848441608aa043a6fdf  bridge/omarchy_wizard_bridge.py
-0755b1572dccdee2eb182882c33bb7e453eaf9b8393b3a1443574492ce79f1f1  bridge/omarchy_audio.py
+01d3d251d0e20ba52567e665c01b2c84403bd3767a7fca4852edd1c84e3b1e28  manifest.json
+14a30852b82c031f05c2032354b2300e1fcac352983445eca5e4fe0e0eecbf67  bridge/omarchy_wizard_bridge.py
+2dc22d89890b43da4abcfb2785691d8f99a7f602913887b29aba9c7dbdbb5111  bridge/omarchy_audio.py
 c400fa0dbce2e6dd7a28e08795263e49be32a46f9503932ea86b566eb411dc04  bridge/omarchy_control.py
-9f1904f5dcb999abd5bbc6f356829b1687eb1f65d7dfdc755e21dec30a805a0f  bridge/omarchy_continuity.py
-2c708c3e1fc9d1cbd3930fbf8cff55f15c5ca96096e3f2cade152ce641dbad35  bridge/omarchy_desktop.py
-bbfa20d12b3c1eab79e2356f49475f5364cddebe2478ec073308b47f9f486539  bridge/omarchy_files.py
+1edc6eeb38cf88edc7e6c2869b7dbaa88c16c61a9da2cf72113d9ea2477d9291  bridge/omarchy_continuity.py
+45eeaef6731f1718982994804b48763de8a3ba770510f1a554f558ddbce218cb  bridge/omarchy_desktop.py
+e712da9cd4c827bd7244502195e0ea6b62b0357e62a58201e664fc93537b3ae8  bridge/omarchy_files.py
 116a0231c0ea8edf2d19a6150b18fdb19aed83c34556e823b738b73c45bd0fca  bridge/omarchy_pty.py
 b34dc258fe9cfd08e08036e0c1e38e05b3036d4e25e5899d24196fe9de1e244f  bridge/omarchy_sessions.py
-836a3c6be27a18d417a0d7955f3b37230c8024ccb9e905ed388f235989203d0b  omarchy-plugin/status.py
-62b78c50afa129618949b616fa36bf8c258e390ff1587e1470e1f71203639f14  omarchy-plugin/Panel.qml
+b20e8a35e5f6023c4cc6f7d464ebde5419a0238d89572a2465b171aa9437c286  omarchy-plugin/status.py
+2d6f67f5bf537966f811298eb2c5c0a1b75864d0c49368b4535d743889e63268  omarchy-plugin/Panel.qml
 8be84d43e8dcd6e935e0707dfbc07f65f0e9abcd08cc3bb04a53611c0dcd27c2  omarchy-plugin/WizardIcon.qml
 EOF_SHA256
   ); then
@@ -324,14 +328,14 @@ if [[ "$UNINSTALL" -eq 1 ]]; then
     omarchy-restart-shell >/dev/null 2>&1 || true
   fi
   if [[ "$JSON_OUT" -eq 1 ]]; then
-    python3 - <<PY
-import json
+    python3 - "$PURGE" "$SERVICE_FILE" "$PLUGIN_DEST" <<'PY'
+import json, sys
 print(json.dumps({
     "ok": True,
     "action": "uninstall",
-    "purged_config": bool($PURGE),
-    "service_removed": "$SERVICE_FILE",
-    "plugin_removed": "$PLUGIN_DEST",
+    "purged_config": sys.argv[1] == "1",
+    "service_removed": sys.argv[2],
+    "plugin_removed": sys.argv[3],
 }, indent=2))
 PY
   else
@@ -369,29 +373,30 @@ if [[ "$CHECK_ONLY" -eq 1 ]]; then
   collect_optional_tools
 
   if [[ "$JSON_OUT" -eq 1 ]]; then
-    python3 - <<PY
-import json
+    OMALINK_PRESENT="${PRESENT_TOOLS[*]:-}" OMALINK_MISSING="${MISSING_TOOLS[*]:-}" \
+    python3 - "$PING_OK" "$INSTALL_DIR" "$SERVICE_NAME" "$SERVICE_STATE" "$PORT" "$USE_TLS" "$TLS_FP" "$LAN_IP" "$TS_IP" "$TOKEN_FILE" "$TOKEN_EXISTS" "$PLUGIN_ID" "$PLUGIN_INSTALLED" "$PLUGIN_DEST" "$RELEASES_URL" <<'PY'
+import json, os, sys
 print(json.dumps({
-    "ok": bool($PING_OK),
+    "ok": sys.argv[1] == "1",
     "action": "check",
     "app": "OmaLink",
-    "install_dir": "$INSTALL_DIR",
-    "service_name": "$SERVICE_NAME",
-    "service_state": "$SERVICE_STATE",
-    "bridge_ping_ok": bool($PING_OK),
-    "port": $PORT,
-    "tls": bool($USE_TLS),
-    "tls_fingerprint": "$TLS_FP" or None,
-    "lan_ip": "$LAN_IP",
-    "tailscale_ip": "$TS_IP" or None,
-    "token_file": "$TOKEN_FILE",
-    "token_exists": bool($TOKEN_EXISTS),
-    "plugin_id": "$PLUGIN_ID",
-    "plugin_installed": bool($PLUGIN_INSTALLED),
-    "plugin_dir": "$PLUGIN_DEST",
-    "present_optional_tools": "${PRESENT_TOOLS[*]:-}".split(),
-    "missing_optional_tools": "${MISSING_TOOLS[*]:-}".split(),
-    "releases_url": "$RELEASES_URL",
+    "install_dir": sys.argv[2],
+    "service_name": sys.argv[3],
+    "service_state": sys.argv[4],
+    "bridge_ping_ok": sys.argv[1] == "1",
+    "port": int(sys.argv[5]),
+    "tls": sys.argv[6] == "1",
+    "tls_fingerprint": sys.argv[7] or None,
+    "lan_ip": sys.argv[8],
+    "tailscale_ip": sys.argv[9] or None,
+    "token_file": sys.argv[10],
+    "token_exists": sys.argv[11] == "1",
+    "plugin_id": sys.argv[12],
+    "plugin_installed": sys.argv[13] == "1",
+    "plugin_dir": sys.argv[14],
+    "present_optional_tools": os.environ.get("OMALINK_PRESENT", "").split(),
+    "missing_optional_tools": os.environ.get("OMALINK_MISSING", "").split(),
+    "releases_url": sys.argv[15],
 }, indent=2))
 PY
   else
@@ -458,7 +463,7 @@ After=network-online.target
 [Service]
 Type=simple
 Environment="PATH=%h/.local/share/mise/shims:%h/.local/share/mise/command-wrappers/bin:/usr/share/omarchy/bin:/usr/local/bin:/usr/bin:/bin:%h/.local/bin"
-ExecStart=/usr/bin/python3 ${BRIDGE_SCRIPT} --host 0.0.0.0 --port ${PORT} ${TLS_FLAG}
+ExecStart=/usr/bin/python3 "${BRIDGE_SCRIPT}" --host 0.0.0.0 --port ${PORT} ${TLS_FLAG}
 Restart=on-failure
 RestartSec=3
 
@@ -620,31 +625,32 @@ SERVICE_STATE="$(systemctl --user is-active "$SERVICE_NAME" 2>/dev/null || echo 
 collect_optional_tools
 
 if [[ "$JSON_OUT" -eq 1 ]]; then
-  python3 - <<PY
-import json
+  OMALINK_PRESENT="${PRESENT_TOOLS[*]:-}" OMALINK_MISSING="${MISSING_TOOLS[*]:-}" \
+  python3 - "$PING_OK" "$INSTALL_DIR" "$SERVICE_NAME" "$SERVICE_FILE" "$SERVICE_STATE" "$SCHEME" "$LAN_IP" "$PORT" "$USE_TLS" "$TLS_FP" "$TS_IP" "$TOKEN_FILE" "$PLUGIN_ID" "$PLUGIN_STATUS" "$PLUGIN_DEST" "$RELEASES_URL" "$FIREWALL_HINT" <<'PY'
+import json, os, sys
 payload = {
-    "ok": bool($PING_OK),
+    "ok": sys.argv[1] == "1",
     "action": "install",
     "app": "OmaLink",
-    "install_dir": "$INSTALL_DIR",
-    "service_name": "$SERVICE_NAME",
-    "service_file": "$SERVICE_FILE",
-    "service_state": "$SERVICE_STATE",
-    "bridge_ping_ok": bool($PING_OK),
-    "bridge_url": f"$SCHEME://$LAN_IP:$PORT",
-    "port": $PORT,
-    "tls": bool($USE_TLS),
-    "tls_fingerprint": "$TLS_FP" or None,
-    "lan_ip": "$LAN_IP",
-    "tailscale_ip": "$TS_IP" or None,
-    "token_file": "$TOKEN_FILE",
-    "plugin_id": "$PLUGIN_ID",
-    "plugin_status": "$PLUGIN_STATUS",
-    "plugin_dir": "$PLUGIN_DEST",
-    "present_optional_tools": "${PRESENT_TOOLS[*]:-}".split(),
-    "missing_optional_tools": "${MISSING_TOOLS[*]:-}".split(),
-    "releases_url": "$RELEASES_URL",
-    "firewall_hint": "$FIREWALL_HINT",
+    "install_dir": sys.argv[2],
+    "service_name": sys.argv[3],
+    "service_file": sys.argv[4],
+    "service_state": sys.argv[5],
+    "bridge_ping_ok": sys.argv[1] == "1",
+    "bridge_url": f"{sys.argv[6]}://{sys.argv[7]}:{sys.argv[8]}",
+    "port": int(sys.argv[8]),
+    "tls": sys.argv[9] == "1",
+    "tls_fingerprint": sys.argv[10] or None,
+    "lan_ip": sys.argv[7],
+    "tailscale_ip": sys.argv[11] or None,
+    "token_file": sys.argv[12],
+    "plugin_id": sys.argv[13],
+    "plugin_status": sys.argv[14],
+    "plugin_dir": sys.argv[15],
+    "present_optional_tools": os.environ.get("OMALINK_PRESENT", "").split(),
+    "missing_optional_tools": os.environ.get("OMALINK_MISSING", "").split(),
+    "releases_url": sys.argv[16],
+    "firewall_hint": sys.argv[17],
 }
 print(json.dumps(payload, indent=2))
 PY

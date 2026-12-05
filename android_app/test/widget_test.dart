@@ -1,3 +1,5 @@
+import 'dart:typed_data';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:omalink/main.dart';
@@ -5,6 +7,7 @@ import 'package:omalink/models/wizard_avatar.dart';
 import 'package:omalink/models/wizard_mood.dart';
 import 'package:omalink/screens/continuity_sketch_screen.dart';
 import 'package:omalink/services/bridge_client.dart';
+import 'package:omalink/services/tls_overrides.dart';
 import 'package:omalink/widgets/arcane_wizard_mascot.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -226,5 +229,46 @@ void main() {
     expect(find.text('Scan Doc → PC'), findsOneWidget);
     expect(find.text('Copy Sketch to PC'), findsOneWidget);
     client.dispose();
+  });
+
+  test('Pinned TLS verification honors both primary LAN and Tailscale alt host', () {
+    final sampleDer = Uint8List.fromList(<int>[1, 2, 3, 4, 5, 6, 7, 8]);
+    final fp = sha256Hex(sampleDer);
+    expect(
+      verifyPinnedCertificate(
+        derBytes: sampleDer,
+        host: '192.168.1.50',
+        port: 7842,
+        allowedHost: '192.168.1.50',
+        allowedAltHost: '100.88.12.34',
+        allowedPort: 7842,
+        pinnedSha256: fp,
+      ),
+      isTrue,
+    );
+    expect(
+      verifyPinnedCertificate(
+        derBytes: sampleDer,
+        host: '100.88.12.34',
+        port: 7842,
+        allowedHost: '192.168.1.50',
+        allowedAltHost: '100.88.12.34',
+        allowedPort: 7842,
+        pinnedSha256: fp,
+      ),
+      isTrue,
+    );
+    expect(
+      verifyPinnedCertificate(
+        derBytes: sampleDer,
+        host: '10.99.99.99',
+        port: 7842,
+        allowedHost: '192.168.1.50',
+        allowedAltHost: '100.88.12.34',
+        allowedPort: 7842,
+        pinnedSha256: fp,
+      ),
+      isFalse,
+    );
   });
 }

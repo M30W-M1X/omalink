@@ -70,7 +70,7 @@ class PtySession:
         self.shell_cmd = shell_cmd or _resolve_shell()
         self.master_fd: int | None = None
         self.proc: subprocess.Popen[bytes] | None = None
-        self.events: asyncio.Queue[tuple[str, Any] | None] = asyncio.Queue()
+        self.events: asyncio.Queue[tuple[str, Any] | None] = asyncio.Queue(maxsize=256)
         self._decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
         self._reader_active = False
         self._closed = False
@@ -138,11 +138,21 @@ class PtySession:
         if chunks:
             text = self._decoder.decode(b"".join(chunks), final=False)
             if text:
+                if self.events.full():
+                    try:
+                        self.events.get_nowait()
+                    except asyncio.QueueEmpty:
+                        pass
                 self.events.put_nowait(("output", text))
 
         if eof:
             tail = self._decoder.decode(b"", final=True)
             if tail:
+                if self.events.full():
+                    try:
+                        self.events.get_nowait()
+                    except asyncio.QueueEmpty:
+                        pass
                 self.events.put_nowait(("output", tail))
             self._stop_reader()
             self._emit_exit_if_ready()

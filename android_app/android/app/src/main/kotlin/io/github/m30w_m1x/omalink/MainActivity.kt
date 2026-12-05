@@ -7,6 +7,7 @@ import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
+import android.content.BroadcastReceiver
 import android.content.ComponentName
 import android.content.ContentValues
 import android.content.Context
@@ -37,6 +38,8 @@ import android.media.MediaPlayer
 import android.media.MediaRecorder
 import android.media.RingtoneManager
 import android.net.ConnectivityManager
+import android.net.LinkProperties
+import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.Uri
 import android.net.nsd.NsdManager
@@ -50,10 +53,12 @@ import android.os.Handler
 import android.os.HandlerThread
 import android.os.Looper
 import android.os.PowerManager
+import android.os.Process
 import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.provider.Settings
 import android.speech.RecognizerIntent
+import android.system.Os
 import android.telecom.TelecomManager
 import android.util.Base64
 import android.view.PixelCopy
@@ -116,6 +121,8 @@ class MainActivity : FlutterActivity() {
     private var cameraSession: CameraCaptureSession? = null
     private var cameraReader: ImageReader? = null
     private var lastCameraFrameMs: Long = 0L
+    private var netCallback: ConnectivityManager.NetworkCallback? = null
+    private var powerReceiver: BroadcastReceiver? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -378,6 +385,9 @@ class MainActivity : FlutterActivity() {
                             mainHandler.post { result.success(bytes) }
                         }
                     }
+                    "getPowerNetState" -> {
+                        result.success(readPowerNetState("poll"))
+                    }
                     else -> result.notImplemented()
                 }
             }
@@ -387,6 +397,10 @@ class MainActivity : FlutterActivity() {
                 object : EventChannel.StreamHandler {
                     override fun onListen(arguments: Any?, events: EventChannel.EventSink?) {
                         eventSink = events
+                        startPowerAndNetworkMonitor()
+                        mainHandler.post {
+                            eventSink?.success(readPowerNetState("initial"))
+                        }
                         WizardNotificationListenerService.onNotificationRelayed = { payload ->
                             mainHandler.post {
                                 eventSink?.success(payload)
@@ -395,6 +409,7 @@ class MainActivity : FlutterActivity() {
                     }
 
                     override fun onCancel(arguments: Any?) {
+                        stopPowerAndNetworkMonitor()
                         eventSink = null
                         WizardNotificationListenerService.onNotificationRelayed = null
                     }
@@ -538,12 +553,174 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    private fun readPowerNetState(reason: String): Map<String, Any> {
+        var hasLanOrVpn = false
+        var hasAnyNetwork = false
+        val sigParts = mutableListOf<String>()
+        try {
+            val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            if (cm != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                val active = cm.activeNetwork
+                val caps = if (active != null) cm.getNetworkCapabilities(active) else null
+                val linkProps = if (active != null) cm.getLinkProperties(active) else null
+                if (caps != null) {
+                    hasAnyNetwork = true
+                    if (caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) {
+                        hasLanOrVpn = true
+                        sigParts.add("wifi")
+                    }
+                    if (caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)) {
+                        hasLanOrVpn = true
+                        sigParts.add("eth")
+                    }
+                    if (caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) {
+                        hasLanOrVpn = true
+                        sigParts.add("vpn")
+                    }
+                    if (caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)) {
+                        sigParts.add("cell")
+                    }
+                }
+                if (active != null) {
+                    sigParts.add(active.toString())
+                }
+                if (linkProps != null) {
+                    sigParts.add(linkProps.interfaceName ?: "")
+                    val addrs = linkProps.linkAddresses.mapNotNull { it.address?.hostAddress }.sorted()
+                    sigParts.add(addrs.joinToString(","))
+                }
+            } else {
+                hasLanOrVpn = true
+                hasAnyNetwork = true
+            }
+            // Also detect active Tailscale / WireGuard tun interfaces even when split-tunnel VPN isn't default
+            if (!hasLanOrVpn) {
+                val ifaces = Collections.list(NetworkInterface.getNetworkInterfaces())
+                for (nif in ifaces) {
+                    if (!nif.isUp || nif.isLoopback) continue
+                    val n = nif.name.lowercase()
+                    if (n.startsWith("tun") || n.startsWith("tailscale") || n.startsWith("wg")) {
+                        if (nif.inetAddresses.hasMoreElements()) {
+                            hasLanOrVpn = true
+                            sigParts.add("tun:$n")
+                            break
+                        }
+                    }
+                }
+            }
+        } catch (_: Exception) {}
+
+        val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
+        val screenInteractive = pm?.isInteractive ?: true
+        val deviceIdle = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && pm != null) {
+            pm.isDeviceIdleMode
+        } else {
+            false
+        }
+        val powerSave = pm?.isPowerSaveMode ?: false
+
+        return mapOf(
+            "event" to "power_net_state",
+            "reason" to reason,
+            "has_lan_or_vpn" to hasLanOrVpn,
+            "has_any_network" to hasAnyNetwork,
+            "network_sig" to sigParts.joinToString("|"),
+            "screen_interactive" to screenInteractive,
+            "device_idle" to deviceIdle,
+            "power_save" to powerSave,
+        )
+    }
+
+    private fun emitPowerNetState(reason: String) {
+        mainHandler.post {
+            val sink = eventSink ?: return@post
+            sink.success(readPowerNetState(reason))
+        }
+    }
+
+    private fun startPowerAndNetworkMonitor() {
+        stopPowerAndNetworkMonitor()
+        try {
+            val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            if (cm != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                val cb = object : ConnectivityManager.NetworkCallback() {
+                    override fun onAvailable(network: Network) {
+                        emitPowerNetState("net_available")
+                    }
+
+                    override fun onLost(network: Network) {
+                        emitPowerNetState("net_lost")
+                    }
+
+                    override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
+                        emitPowerNetState("net_caps")
+                    }
+
+                    override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) {
+                        emitPowerNetState("net_link")
+                    }
+                }
+                cm.registerDefaultNetworkCallback(cb)
+                netCallback = cb
+            }
+        } catch (_: Exception) {}
+
+        try {
+            val filter = IntentFilter().apply {
+                addAction(Intent.ACTION_SCREEN_ON)
+                addAction(Intent.ACTION_SCREEN_OFF)
+                addAction(Intent.ACTION_POWER_CONNECTED)
+                addAction(Intent.ACTION_POWER_DISCONNECTED)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                    addAction(PowerManager.ACTION_DEVICE_IDLE_MODE_CHANGED)
+                }
+                addAction(PowerManager.ACTION_POWER_SAVE_MODE_CHANGED)
+            }
+            val rcv = object : BroadcastReceiver() {
+                override fun onReceive(context: Context?, intent: Intent?) {
+                    val act = intent?.action ?: return
+                    val reason = when (act) {
+                        Intent.ACTION_SCREEN_ON -> "screen_on"
+                        Intent.ACTION_SCREEN_OFF -> "screen_off"
+                        Intent.ACTION_POWER_CONNECTED -> "power_connected"
+                        Intent.ACTION_POWER_DISCONNECTED -> "power_disconnected"
+                        PowerManager.ACTION_DEVICE_IDLE_MODE_CHANGED -> "doze_changed"
+                        PowerManager.ACTION_POWER_SAVE_MODE_CHANGED -> "powersave_changed"
+                        else -> "broadcast"
+                    }
+                    emitPowerNetState(reason)
+                }
+            }
+            registerReceiver(rcv, filter)
+            powerReceiver = rcv
+        } catch (_: Exception) {}
+    }
+
+    private fun stopPowerAndNetworkMonitor() {
+        val cb = netCallback
+        if (cb != null) {
+            try {
+                val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+                cm?.unregisterNetworkCallback(cb)
+            } catch (_: Exception) {}
+        }
+        netCallback = null
+        val rcv = powerReceiver
+        if (rcv != null) {
+            try {
+                unregisterReceiver(rcv)
+            } catch (_: Exception) {}
+        }
+        powerReceiver = null
+    }
+
     @Suppress("DEPRECATION")
     private fun performCallAction(action: String, number: String): Boolean {
         return try {
             when (action) {
                 "dial" -> {
-                    val clean = number.replace(Regex("[^0-9+*#-]"), "")
+                    // Disallow '*' and '#' so remote prefill can never stage USSD/MMI service codes
+                    val clean = number.replace(Regex("[^0-9+-]"), "")
                     if (clean.isEmpty()) return false
                     val dialIntent = Intent(Intent.ACTION_DIAL, Uri.parse("tel:$clean")).apply {
                         addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -1054,7 +1231,10 @@ class MainActivity : FlutterActivity() {
 
     private fun saveBytesToDownloads(filename: String, bytes: ByteArray): String? {
         return try {
-            val safeName = filename.replace(Regex("[^A-Za-z0-9._ -]"), "_").ifBlank { "omarchy_file" }
+            val safeName = filename
+                .replace(Regex("[^A-Za-z0-9._ -]"), "_")
+                .trimStart('.', ' ')
+                .ifBlank { "omarchy_file" }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 val values = ContentValues().apply {
                     put(MediaStore.Downloads.DISPLAY_NAME, safeName)
@@ -1125,37 +1305,53 @@ class MainActivity : FlutterActivity() {
             ""
         }
 
-        // 2. Shared File / Photo (ACTION_SEND with EXTRA_STREAM)
+        // 2. Shared File / Photo (ACTION_SEND with EXTRA_STREAM) — strictly block file:// & own-UID confused-deputy reads
         @Suppress("DEPRECATION")
         val streamUri = intent.getParcelableExtra<Uri>(Intent.EXTRA_STREAM)
         if (streamUri != null) {
+            if (streamUri.scheme?.lowercase() != "content") return
+            val authority = streamUri.authority?.lowercase() ?: ""
+            if (authority.startsWith(packageName.lowercase())) return
             ioExecutor.execute {
                 try {
-                    val fname = queryDisplayName(streamUri)
-                    val baos = ByteArrayOutputStream()
-                    contentResolver.openInputStream(streamUri)?.use { input ->
-                        val buf = ByteArray(16384)
-                        var total = 0
-                        while (true) {
-                            val read = input.read(buf)
-                            if (read <= 0) break
-                            total += read
-                            if (total > MAX_SHARE_BYTES) return@execute
-                            baos.write(buf, 0, read)
+                    val afd = contentResolver.openAssetFileDescriptor(streamUri, "r") ?: return@execute
+                    afd.use { descriptor ->
+                        val pfd = descriptor.parcelFileDescriptor
+                        val stat = Os.fstat(pfd.fileDescriptor)
+                        if (stat.st_uid == Process.myUid()) {
+                            return@execute
                         }
-                    }
-                    val b64 = Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP)
-                    val payload = mapOf(
-                        "event" to "share_file",
-                        "filename" to fname,
-                        "dataBase64" to b64,
-                        "mimeType" to mime,
-                        "packageName" to callerPkg,
-                    )
-                    if (emitLive && eventSink != null) {
-                        mainHandler.post { eventSink?.success(payload) }
-                    } else {
-                        pendingShare = payload
+                        val resolvedTarget = runCatching { Os.readlink("/proc/self/fd/${pfd.fd}") }.getOrNull() ?: ""
+                        val privateDir = applicationInfo.dataDir
+                        if (privateDir.isNotEmpty() && resolvedTarget.startsWith(privateDir)) {
+                            return@execute
+                        }
+                        val fname = queryDisplayName(streamUri)
+                        val baos = ByteArrayOutputStream()
+                        descriptor.createInputStream().use { input ->
+                            val buf = ByteArray(16384)
+                            var total = 0
+                            while (true) {
+                                val read = input.read(buf)
+                                if (read <= 0) break
+                                total += read
+                                if (total > MAX_SHARE_BYTES) return@execute
+                                baos.write(buf, 0, read)
+                            }
+                        }
+                        val b64 = Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP)
+                        val payload = mapOf(
+                            "event" to "share_file",
+                            "filename" to fname,
+                            "dataBase64" to b64,
+                            "mimeType" to mime,
+                            "packageName" to callerPkg,
+                        )
+                        if (emitLive && eventSink != null) {
+                            mainHandler.post { eventSink?.success(payload) }
+                        } else {
+                            pendingShare = payload
+                        }
                     }
                 } catch (_: Exception) {}
             }
@@ -1224,9 +1420,13 @@ class MainActivity : FlutterActivity() {
         subtitle: String,
         onComplete: (Boolean) -> Unit,
     ) {
+        val km = getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
+        if (km == null || !km.isDeviceSecure) {
+            onComplete(false)
+            return
+        }
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) {
-            val km = getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
-            onComplete(km == null || !km.isDeviceSecure)
+            onComplete(false)
             return
         }
         try {
@@ -1410,6 +1610,7 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun onDestroy() {
+        stopPowerAndNetworkMonitor()
         stopRinging()
         stopDesktopAudioTrack()
         stopMicCapture()

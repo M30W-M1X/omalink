@@ -21,6 +21,7 @@ import ipaddress
 import json
 import os
 from pathlib import Path
+import re
 import secrets
 import shutil
 import signal
@@ -162,6 +163,9 @@ def read_omarchy_info() -> dict[str, str]:
     return info
 
 
+ALLOWED_AGENTS = frozenset({"agy", "claude", "codex", "kimi", "opencode", "qwen", "gemini", "pi"})
+
+
 def get_default_agent() -> str:
     if shutil.which("omarchy-default-agent"):
         try:
@@ -173,14 +177,14 @@ def get_default_agent() -> str:
                 check=False,
             )
             out = res.stdout.strip()
-            if out:
+            if out in ALLOWED_AGENTS:
                 return out
         except Exception:
             pass
     agent_file = Path.home() / ".config" / "omarchy" / "defaults" / "agent"
     if agent_file.exists():
         saved = agent_file.read_text(encoding="utf-8").strip()
-        if saved:
+        if saved in ALLOWED_AGENTS:
             return saved
     return "agy"
 
@@ -204,15 +208,29 @@ def detect_workspaces() -> list[str]:
     return list(dict.fromkeys(existing))
 
 
+def validate_conversation_id(conversation_id: str | None) -> str | None:
+    if conversation_id is None:
+        return None
+    cid = str(conversation_id).strip()
+    if not cid:
+        return None
+    if cid.startswith("-") or not re.fullmatch(r"[A-Za-z0-9_.-]{1,128}", cid):
+        raise ValueError("Invalid conversation_id format")
+    return cid
+
+
 def build_agent_command(
     agent: str,
     prompt: str,
     mode: str = "auto",
     effort: str = "high",
     conversation_id: str | None = None,
+    *,
+    allow_mock: bool = False,
 ) -> list[str]:
-    """Build the CLI command for the requested Omarchy AI agent."""
-    if agent == "mock":
+    """Build the CLI command for an allowlisted Omarchy AI agent."""
+    clean_cid = validate_conversation_id(conversation_id)
+    if agent == "mock" and allow_mock:
         script = (
             "import json, sys, time; "
             "print(json.dumps({'type':'assistant','message':'Channeling arcane runes...'}), flush=True); "
@@ -220,6 +238,9 @@ def build_agent_command(
             "print(json.dumps({'type':'result','result':'Spell completed for: ' + sys.argv[1]}), flush=True)"
         )
         return [sys.executable, "-c", script, prompt]
+
+    if agent not in ALLOWED_AGENTS:
+        raise ValueError(f"Unsupported agent: {agent}")
 
     if agent == "agy":
         cmd = [
@@ -233,8 +254,8 @@ def build_agent_command(
             cmd.extend(["--mode", mode])
         if effort in {"low", "medium", "high", "xhigh", "max"}:
             cmd.extend(["--effort", effort])
-        if conversation_id:
-            cmd.extend(["--conversation", conversation_id])
+        if clean_cid:
+            cmd.extend(["--conversation", clean_cid])
         cmd.extend(["-p", prompt])
         return cmd
 
@@ -246,13 +267,13 @@ def build_agent_command(
             cmd.extend(["--permission-mode", "acceptEdits"])
         else:
             cmd.extend(["--permission-mode", "bypassPermissions"])
-        if conversation_id:
-            cmd.extend(["--resume", conversation_id])
+        if clean_cid:
+            cmd.extend(["--resume", clean_cid])
         cmd.extend(["--", prompt])
         return cmd
 
     if agent == "codex":
-        return ["codex", "exec", "--json", prompt]
+        return ["codex", "exec", "--json", "--", prompt]
 
     if agent == "kimi":
         cmd = ["kimi"]
@@ -262,10 +283,9 @@ def build_agent_command(
         return cmd
 
     if agent == "opencode":
-        return ["opencode", "run", prompt]
+        return ["opencode", "run", "--", prompt]
 
-    # Generic fallback via omarchy-agent-prompt or direct binary
-    return [agent, prompt]
+    return [agent, "-p", prompt]
 
 
 def parse_agent_output_line(line: str, stream: str = "stdout") -> dict[str, Any]:
@@ -489,10 +509,12 @@ class OmarchyWizardBridge:
         port: int = DEFAULT_PORT,
         token: str | None = None,
         use_tls: bool = False,
+        allow_mock: bool = False,
     ) -> None:
         self.host = host
         self.port = port
         self.token = load_or_create_token(token)
+        self.allow_mock = bool(allow_mock)
         self.use_tls = bool(use_tls or os.environ.get("OMALINK_TLS", "").lower() in {"1", "true", "yes"} or os.environ.get("OMARCHY_WIZARD_TLS", "").lower() in {"1", "true", "yes"})
         self.tls_fingerprint: str = ""
         self._ssl_ctx: ssl.SSLContext | None = None
@@ -501,6 +523,10 @@ class OmarchyWizardBridge:
         self.ws_clients: set[WebSocketClient] = set()
         self.security_challenges: dict[str, dict[str, Any]] = {}
         self.mirror_viewer_nonce: str = ""
+        self.mirror_viewer_cookie: str = ""
+        self.mirror_viewer_expires_at: float = 0.0
+        self._conn_sem = asyncio.Semaphore(64)
+        self._active_media_streams: set[str] = set()
         self._bg_tasks: set[asyncio.Task[None]] = set()
         self._theme_watch_task: asyncio.Task[None] | None = None
         self._mdns_proc: subprocess.Popen[bytes] | None = None
@@ -513,9 +539,11 @@ class OmarchyWizardBridge:
         raw = peer_ip.strip()
         try:
             addr = ipaddress.ip_address(raw)
+            if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped:
+                addr = addr.ipv4_mapped
+            if addr.is_loopback:
+                return "loopback"
             if isinstance(addr, ipaddress.IPv6Address):
-                if addr.ipv4_mapped:
-                    return str(addr.ipv4_mapped)
                 net = ipaddress.IPv6Network((addr, 64), strict=False)
                 return f"{net.network_address}/64"
             return str(addr)
@@ -626,9 +654,18 @@ class OmarchyWizardBridge:
         conversation_id: str | None = None,
     ) -> AgentTask:
         chosen_agent = (agent or get_default_agent()).strip()
-        chosen_cwd = cwd or (detect_workspaces()[0] if detect_workspaces() else str(Path.home()))
-        if not Path(chosen_cwd).is_dir():
-            chosen_cwd = str(Path.home())
+        clean_cid = validate_conversation_id(conversation_id)
+        raw_cwd = str(cwd or (detect_workspaces()[0] if detect_workspaces() else Path.home())).strip()
+        resolved_cwd = omarchy_files._check_path_allowed(Path(raw_cwd).expanduser().resolve())
+        chosen_cwd = str(resolved_cwd) if resolved_cwd.is_dir() else str(Path.home().resolve())
+        cmd = build_agent_command(
+            agent=chosen_agent,
+            prompt=prompt,
+            mode=mode,
+            effort=effort,
+            conversation_id=clean_cid,
+            allow_mock=self.allow_mock,
+        )
 
         task_id = uuid.uuid4().hex[:12]
         task = AgentTask(
@@ -638,21 +675,15 @@ class OmarchyWizardBridge:
             mode=mode,
             effort=effort,
             cwd=chosen_cwd,
-            conversation_id=conversation_id,
+            conversation_id=clean_cid,
         )
         self.tasks[task_id] = task
         self.task_order.insert(0, task_id)
         if len(self.task_order) > MAX_TASKS:
             old_id = self.task_order.pop()
-            self.tasks.pop(old_id, None)
-
-        cmd = build_agent_command(
-            agent=chosen_agent,
-            prompt=prompt,
-            mode=mode,
-            effort=effort,
-            conversation_id=conversation_id,
-        )
+            evicted = self.tasks.pop(old_id, None)
+            if evicted and evicted.process and evicted.process.returncode is None:
+                evicted.process.terminate()
         task.add_event({
             "ts": utc_now_iso(),
             "stream": "system",
@@ -666,12 +697,14 @@ class OmarchyWizardBridge:
         return task
 
     async def _run_task_subprocess(self, task: AgentTask, cmd: list[str]) -> None:
+        proc: asyncio.subprocess.Process | None = None
         try:
             proc = await asyncio.create_subprocess_exec(
                 *cmd,
                 cwd=task.cwd,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
+                limit=4 * 1024 * 1024,
             )
             task.process = proc
 
@@ -732,6 +765,11 @@ class OmarchyWizardBridge:
             task.summary = f"Bridge error: {exc}"
             await self.broadcast("task.failed", task.to_dict())
         finally:
+            if proc is not None and proc.returncode is None:
+                try:
+                    proc.terminate()
+                except ProcessLookupError:
+                    pass
             task.process = None
 
     async def cancel_task(self, task_id: str) -> AgentTask | None:
@@ -834,8 +872,6 @@ class OmarchyWizardBridge:
             ]
             if self.tls_fingerprint:
                 cmd.append(f"fp={self.tls_fingerprint}")
-            if ts_ip:
-                cmd.append(f"ts={ts_ip}")
             self._mdns_proc = subprocess.Popen(
                 cmd,
                 stdin=subprocess.DEVNULL,
@@ -880,11 +916,13 @@ class OmarchyWizardBridge:
                 clip_mtime = omarchy_continuity.clipboard_history_mtime()
                 if clip_mtime > last_clip_mtime:
                     last_clip_mtime = clip_mtime
-                    history = await asyncio.to_thread(omarchy_continuity.read_clipboard_history_sync, 15)
+                    history = await asyncio.to_thread(
+                        omarchy_continuity.read_clipboard_history_sync, 5, self.token
+                    )
                     if history:
                         await self.broadcast(
                             "continuity.clipboard_update",
-                            {"text": history[0], "history": history},
+                            {"text": history[0]},
                         )
 
                 # Poll live AI agent sessions every 4 seconds for real-time peek & alerts
@@ -956,6 +994,21 @@ class OmarchyWizardBridge:
     async def _handle_connection(
         self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter
     ) -> None:
+        async with self._conn_sem:
+            await self._handle_connection_inner(reader, writer)
+
+    def _resolve_target_ws_client(self, target_client_id: str) -> WebSocketClient | None:
+        active_clients = [c for c in list(self.ws_clients) if not c.closed]
+        tid = target_client_id.strip()
+        if tid:
+            return next((c for c in active_clients if c.client_id == tid), None)
+        if len(active_clients) == 1:
+            return active_clients[0]
+        return None
+
+    async def _handle_connection_inner(
+        self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter
+    ) -> None:
         peer = writer.get_extra_info("peername")
         peer_ip = str(peer[0]) if isinstance(peer, (tuple, list)) and peer else "unknown"
         try:
@@ -1003,26 +1056,57 @@ class OmarchyWizardBridge:
 
         # Loopback-only single-purpose Phone Mirror / Continuity Camera viewer (zero bearer token exposure)
         if method == "GET" and path in {"/phone-mirror", "/phone-mirror/frame.jpg", "/camera-mirror/frame.jpg"}:
-            viewer_key = (query.get("v") or [""])[0]
-            if (
-                peer_ip not in {"127.0.0.1", "::1"}
-                or not self.mirror_viewer_nonce
-                or not hmac.compare_digest(viewer_key, self.mirror_viewer_nonce)
-            ):
+            if peer_ip not in {"127.0.0.1", "::1"} or self._is_rate_limited(peer_ip):
                 await self._send_http_json(writer, HTTPStatus.FORBIDDEN, {"error": "Loopback viewer key required"})
                 return
+            viewer_key = (query.get("v") or [""])[0]
+            cookie_hdr = headers.get("cookie", "")
+            cookie_val = ""
+            for part in cookie_hdr.split(";"):
+                kv = part.strip()
+                if kv.startswith("omalink_mirror="):
+                    cookie_val = kv[len("omalink_mirror=") :].strip()
+                    break
+            now_mono = time.monotonic()
+            expired = self.mirror_viewer_expires_at > 0 and now_mono > self.mirror_viewer_expires_at
+            valid_query = bool(
+                self.mirror_viewer_nonce
+                and viewer_key
+                and hmac.compare_digest(viewer_key, self.mirror_viewer_nonce)
+            )
+            valid_cookie = bool(
+                self.mirror_viewer_cookie
+                and cookie_val
+                and hmac.compare_digest(cookie_val, self.mirror_viewer_cookie)
+            )
+            if expired or not (valid_query or valid_cookie):
+                self._record_auth_failure(peer_ip)
+                await self._send_http_json(writer, HTTPStatus.FORBIDDEN, {"error": "Loopback viewer key required"})
+                return
+            self.mirror_viewer_expires_at = now_mono + 7200.0
             if path == "/phone-mirror":
+                if not self.mirror_viewer_cookie:
+                    self.mirror_viewer_cookie = secrets.token_urlsafe(24)
                 html = (
                     "<!doctype html><html><head><meta charset='utf-8'><title>OmaLink Phone Mirror</title>"
                     "<style>body{margin:0;background:#0d0f18;color:#c0caf5;font-family:monospace;display:flex;"
                     "flex-direction:column;align-items:center;justify-content:center;height:100vh}"
                     "img{max-height:92vh;max-width:96vw;border-radius:16px;border:1px solid #3b4261}</style></head>"
                     "<body><img id='f' alt='Waiting for phone screen stream...'/>"
-                    "<script>const k=new URLSearchParams(location.search).get('v');"
-                    "setInterval(()=>{document.getElementById('f').src='/phone-mirror/frame.jpg?v='+encodeURIComponent(k)+'&t='+Date.now()},220);</script>"
+                    "<script>try{history.replaceState(null,'','/phone-mirror')}catch(e){}"
+                    "setInterval(()=>{document.getElementById('f').src='/phone-mirror/frame.jpg?t='+Date.now()},240);</script>"
                     "</body></html>"
                 ).encode("utf-8")
-                await self._send_http_bytes(writer, HTTPStatus.OK, html, content_type="text/html; charset=utf-8")
+                await self._send_http_bytes(
+                    writer,
+                    HTTPStatus.OK,
+                    html,
+                    content_type="text/html; charset=utf-8",
+                    extra_headers=[
+                        f"Set-Cookie: omalink_mirror={self.mirror_viewer_cookie}; HttpOnly; SameSite=Strict; Path=/",
+                        "Content-Security-Policy: default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'",
+                    ],
+                )
                 return
             jpg = (
                 omarchy_continuity.get_latest_phone_mirror_jpeg()
@@ -1052,11 +1136,11 @@ class OmarchyWizardBridge:
         # WebSocket upgrades on /ws, /ws/terminal, /ws/desktop, /ws/audio, /ws/audio-in, /ws/camera, /ws/phone-mirror
         if method == "GET" and headers.get("upgrade", "").lower() == "websocket":
             if path in {"/ws", "/ws/terminal", "/ws/desktop", "/ws/audio", "/ws/audio-in", "/ws/camera", "/ws/phone-mirror"}:
-                if path == "/ws/terminal" and not self.use_tls and peer_ip not in {"127.0.0.1", "::1"}:
+                if path in {"/ws/terminal", "/ws/desktop"} and not self.use_tls and peer_ip not in {"127.0.0.1", "::1"}:
                     await self._send_http_json(
                         writer,
                         HTTPStatus.FORBIDDEN,
-                        {"error": "Remote terminal requires TLS encryption over non-loopback networks"},
+                        {"error": "Remote desktop and terminal require TLS encryption over non-loopback networks"},
                     )
                     return
                 if path == "/ws":
@@ -1102,6 +1186,19 @@ class OmarchyWizardBridge:
             except Exception:
                 await self._send_http_json(writer, HTTPStatus.BAD_REQUEST, {"error": "Incomplete request body"})
                 return
+
+        if (
+            not self.use_tls
+            and peer_ip not in {"127.0.0.1", "::1"}
+            and method == "POST"
+            and (path in {"/api/tasks", "/api/files/open"} or path.startswith("/api/sessions/"))
+        ):
+            await self._send_http_json(
+                writer,
+                HTTPStatus.FORBIDDEN,
+                {"error": "Remote execution endpoints require TLS encryption over non-loopback networks"},
+            )
+            return
 
         await self._route_http(writer, method, path, query, body_bytes)
 
@@ -1151,14 +1248,18 @@ class OmarchyWizardBridge:
                     return
                 chosen_cwd = wt["path"]
                 worktree_info = wt
-            task = await self.start_task(
-                prompt=prompt,
-                agent=body.get("agent"),
-                mode=str(body.get("mode", "auto")),
-                effort=str(body.get("effort", "high")),
-                cwd=chosen_cwd,
-                conversation_id=body.get("conversation_id"),
-            )
+            try:
+                task = await self.start_task(
+                    prompt=prompt,
+                    agent=body.get("agent"),
+                    mode=str(body.get("mode", "auto")),
+                    effort=str(body.get("effort", "high")),
+                    cwd=chosen_cwd,
+                    conversation_id=body.get("conversation_id"),
+                )
+            except (ValueError, PermissionError) as exc:
+                await self._send_http_json(writer, HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                return
             resp_payload: dict[str, Any] = {"task": task.to_dict(include_events=True)}
             if worktree_info:
                 resp_payload["worktree"] = worktree_info
@@ -1186,9 +1287,9 @@ class OmarchyWizardBridge:
 
         if method == "POST" and path == "/api/agent/default":
             agent = str(body.get("agent", "")).strip()
-            if not agent:
+            if agent not in ALLOWED_AGENTS:
                 await self._send_http_json(
-                    writer, HTTPStatus.BAD_REQUEST, {"error": "Missing 'agent'"}
+                    writer, HTTPStatus.BAD_REQUEST, {"error": "Unsupported or missing 'agent'"}
                 )
                 return
             agent_file = Path.home() / ".config" / "omarchy" / "defaults" / "agent"
@@ -1215,7 +1316,8 @@ class OmarchyWizardBridge:
             return
 
         if method == "POST" and path == "/api/desktop/sidecar":
-            enabled = bool(body.get("enabled", True))
+            raw_enabled = body["enabled"] if "enabled" in body else body.get("enable", True)
+            enabled = bool(raw_enabled)
             width = int(body.get("width", 1920)) if isinstance(body.get("width"), (int, float)) else 1920
             height = int(body.get("height", 1200)) if isinstance(body.get("height"), (int, float)) else 1200
             res = await omarchy_desktop.set_sidecar_display(enabled, width=width, height=height)
@@ -1230,6 +1332,21 @@ class OmarchyWizardBridge:
                     writer, HTTPStatus.BAD_REQUEST, {"error": "Missing 'action'"}
                 )
                 return
+            if action == "system.unlock":
+                chal_nonce = str(params.get("challenge_nonce", "")).strip()
+                chal_entry = self.security_challenges.get(chal_nonce) if chal_nonce else None
+                if (
+                    not chal_entry
+                    or chal_entry.get("status") != "approved"
+                    or time.monotonic() > float(chal_entry.get("expires_at", 0.0))
+                ):
+                    await self._send_http_json(
+                        writer,
+                        HTTPStatus.FORBIDDEN,
+                        {"ok": False, "error": "Biometric challenge approval is required to unlock the desktop"},
+                    )
+                    return
+                del self.security_challenges[chal_nonce]
             result = await omarchy_control.execute_control_action(action, params)
             status_code = HTTPStatus.OK if result.get("ok") else HTTPStatus.BAD_REQUEST
             if result.get("ok"):
@@ -1311,6 +1428,10 @@ class OmarchyWizardBridge:
                 await self._send_http_json(writer, HTTPStatus.OK, res)
             except FileNotFoundError as exc:
                 await self._send_http_json(writer, HTTPStatus.NOT_FOUND, {"error": str(exc)})
+            except PermissionError as exc:
+                await self._send_http_json(writer, HTTPStatus.FORBIDDEN, {"error": str(exc)})
+            except ValueError as exc:
+                await self._send_http_json(writer, HTTPStatus.BAD_REQUEST, {"error": str(exc)})
             return
 
         if method == "POST" and path == "/api/files/trash":
@@ -1327,7 +1448,7 @@ class OmarchyWizardBridge:
         if method == "POST" and path == "/api/files/upload":
             filename = str(body.get("filename", "")).strip() or "shared_file"
             raw_b64 = body.get("data_base64")
-            dest_dir = str(body.get("dir", "")).strip() or None
+            dest_dir = str(body.get("dir") or body.get("directory") or "").strip() or None
             if not isinstance(raw_b64, str) or not raw_b64:
                 await self._send_http_json(
                     writer, HTTPStatus.BAD_REQUEST, {"error": "Missing 'data_base64'"}
@@ -1416,20 +1537,28 @@ class OmarchyWizardBridge:
 
                 if mode == "terminal":
                     res = await asyncio.to_thread(
-                        omarchy_sessions.send_to_live_terminal, window_address, message, True
+                        omarchy_sessions.send_to_live_terminal,
+                        window_address,
+                        message,
+                        True,
+                        session_id=session_id,
                     )
                     status_code = HTTPStatus.OK if res.get("ok") else HTTPStatus.BAD_REQUEST
                     await self._send_http_json(writer, status_code, res)
                     return
 
-                task = await self.start_task(
-                    prompt=message,
-                    agent=agent_name,
-                    mode=str(payload.get("agent_mode", "auto")),
-                    effort=str(payload.get("effort", "high")),
-                    cwd=workspace,
-                    conversation_id=session_id,
-                )
+                try:
+                    task = await self.start_task(
+                        prompt=message,
+                        agent=agent_name,
+                        mode=str(payload.get("agent_mode", "auto")),
+                        effort=str(payload.get("effort", "high")),
+                        cwd=workspace,
+                        conversation_id=session_id,
+                    )
+                except (ValueError, PermissionError) as exc:
+                    await self._send_http_json(writer, HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                    return
                 await self._send_http_json(
                     writer,
                     HTTPStatus.CREATED,
@@ -1531,13 +1660,18 @@ class OmarchyWizardBridge:
             return
 
         if method == "GET" and path == "/api/continuity/state":
-            state = await omarchy_continuity.read_continuity_state()
+            state = await omarchy_continuity.read_continuity_state(redact_secret=self.token)
             await self._send_http_json(writer, HTTPStatus.OK, state)
             return
 
         if method == "GET" and path == "/api/continuity/clipboard":
             res = await omarchy_continuity.get_clipboard()
-            res["history"] = await asyncio.to_thread(omarchy_continuity.read_clipboard_history_sync, 20)
+            clip_txt = str(res.get("text", ""))
+            if omarchy_continuity._is_sensitive_clipboard_entry(clip_txt, self.token):
+                res = {"ok": True, "text": ""}
+            res["history"] = await asyncio.to_thread(
+                omarchy_continuity.read_clipboard_history_sync, 10, self.token
+            )
             await self._send_http_json(writer, HTTPStatus.OK, res)
             return
 
@@ -1721,33 +1855,55 @@ class OmarchyWizardBridge:
         if method == "POST" and path == "/api/continuity/call-action":
             act = str(body.get("action", "")).strip().lower()
             number = str(body.get("number", "")).strip()[:32]
+            target_client_id = str(body.get("target_client_id", "")).strip()
             if act not in {"accept", "decline", "dial"}:
                 await self._send_http_json(writer, HTTPStatus.BAD_REQUEST, {"error": "Invalid call action"})
+                return
+            target = self._resolve_target_ws_client(target_client_id)
+            if target is None:
+                await self._send_http_json(
+                    writer, HTTPStatus.CONFLICT, {"ok": False, "error": "Target phone connection is not active"}
+                )
                 return
             if act == "accept":
                 await omarchy_continuity.handle_call_media_pause("active")
             elif act == "decline":
                 await omarchy_continuity.handle_call_media_pause("idle")
-            await self.broadcast("phone.call_action", {"action": act, "number": number})
+            await target.send_json({"type": "phone.call_action", "ts": utc_now_iso(), "data": {"action": act, "number": number}})
             await self._send_http_json(
-                writer, HTTPStatus.OK, {"ok": True, "action": act, "delivered_clients": len(self.ws_clients)}
+                writer, HTTPStatus.OK, {"ok": True, "action": act, "delivered_clients": 1}
             )
             return
 
         if method == "POST" and path == "/api/continuity/hotspot":
             enable = bool(body.get("enable", True))
-            await self.broadcast("phone.hotspot_request", {"enable": enable})
+            target_client_id = str(body.get("target_client_id", "")).strip()
+            target = self._resolve_target_ws_client(target_client_id)
+            if target is None:
+                await self._send_http_json(
+                    writer, HTTPStatus.CONFLICT, {"ok": False, "error": "Target phone connection is not active"}
+                )
+                return
+            await target.send_json({"type": "phone.hotspot_request", "ts": utc_now_iso(), "data": {"enable": enable}})
             await self._send_http_json(
-                writer, HTTPStatus.OK, {"ok": True, "enable": enable, "delivered_clients": len(self.ws_clients)}
+                writer, HTTPStatus.OK, {"ok": True, "enable": enable, "delivered_clients": 1}
             )
             return
 
         if method == "POST" and path == "/api/continuity/mirror-phone":
-            if not self.mirror_viewer_nonce:
-                self.mirror_viewer_nonce = secrets.token_urlsafe(16)
+            target_client_id = str(body.get("target_client_id", "")).strip()
+            target = self._resolve_target_ws_client(target_client_id)
+            if target is None:
+                await self._send_http_json(
+                    writer, HTTPStatus.CONFLICT, {"ok": False, "error": "Target phone connection is not active"}
+                )
+                return
+            self.mirror_viewer_nonce = secrets.token_urlsafe(24)
+            self.mirror_viewer_cookie = secrets.token_urlsafe(24)
+            self.mirror_viewer_expires_at = time.monotonic() + 7200.0
             scheme = "https" if self.use_tls else "http"
             viewer_url = f"{scheme}://127.0.0.1:{self.bound_port}/phone-mirror?v={quote(self.mirror_viewer_nonce)}"
-            await self.broadcast("phone.mirror_request", {"enable": True})
+            await target.send_json({"type": "phone.mirror_request", "ts": utc_now_iso(), "data": {"enable": True}})
             res = await asyncio.to_thread(omarchy_continuity.launch_phone_mirror_window_sync, viewer_url)
             await self._send_http_json(writer, HTTPStatus.OK if res.get("ok") else HTTPStatus.BAD_REQUEST, res)
             return
@@ -1755,16 +1911,23 @@ class OmarchyWizardBridge:
         if method == "POST" and path == "/api/continuity/reply":
             reply_id = str(body.get("reply_id", "")).strip()
             text = str(body.get("text", "")).strip()
+            target_client_id = str(body.get("target_client_id", "")).strip()
             if not reply_id or not text:
                 await self._send_http_json(
                     writer, HTTPStatus.BAD_REQUEST, {"error": "Missing 'reply_id' or 'text'"}
                 )
                 return
-            await self.broadcast("phone.reply", {"reply_id": reply_id, "text": text})
+            target = self._resolve_target_ws_client(target_client_id)
+            if target is not None:
+                await target.send_json({"type": "phone.reply", "ts": utc_now_iso(), "data": {"reply_id": reply_id, "text": text}})
+                delivered = 1
+            else:
+                await self.broadcast("phone.reply", {"reply_id": reply_id, "text": text})
+                delivered = len(self.ws_clients)
             await self._send_http_json(
                 writer,
                 HTTPStatus.OK,
-                {"ok": True, "reply_id": reply_id, "delivered_clients": len(self.ws_clients)},
+                {"ok": True, "reply_id": reply_id, "delivered_clients": delivered},
             )
             return
 
@@ -1808,6 +1971,9 @@ class OmarchyWizardBridge:
             for k in list(self.security_challenges):
                 if self.security_challenges[k]["expires_at"] < now:
                     del self.security_challenges[k]
+            while len(self.security_challenges) >= 16:
+                oldest_k = next(iter(self.security_challenges))
+                del self.security_challenges[oldest_k]
             ttl = max(5, min(60, int(body.get("ttl", 30))))
             nonce = secrets.token_urlsafe(16)
             title = str(body.get("title", "Approve Omarchy Action")).strip()[:80] or "Approve Omarchy Action"
@@ -1930,9 +2096,13 @@ class OmarchyWizardBridge:
         writer: asyncio.StreamWriter,
         headers: dict[str, str],
     ) -> None:
+        if "audio_out" in self._active_media_streams:
+            await self._send_http_json(writer, HTTPStatus.CONFLICT, {"error": "Desktop audio stream already active"})
+            return
         client = await self._upgrade_websocket(reader, writer, headers)
         if client is None:
             return
+        self._active_media_streams.add("audio_out")
         stop_event = asyncio.Event()
 
         async def _reader_loop() -> None:
@@ -1973,6 +2143,7 @@ class OmarchyWizardBridge:
                     break
                 await client.send_frame(0x2, chunk)
         finally:
+            self._active_media_streams.discard("audio_out")
             stop_event.set()
             reader_task.cancel()
             await client.close()
@@ -1984,9 +2155,13 @@ class OmarchyWizardBridge:
         headers: dict[str, str],
     ) -> None:
         """AirPlay-style audio receiver streaming PCM from phone into desktop PipeWire (`pw-play`)."""
+        if "audio_in" in self._active_media_streams:
+            await self._send_http_json(writer, HTTPStatus.CONFLICT, {"error": "AirPlay audio receiver already active"})
+            return
         client = await self._upgrade_websocket(reader, writer, headers)
         if client is None:
             return
+        self._active_media_streams.add("audio_in")
         receiver = omarchy_audio.PipeWireAudioReceiver()
         try:
             if not await receiver.start():
@@ -2006,6 +2181,7 @@ class OmarchyWizardBridge:
                     if not await receiver.write_pcm(payload):
                         break
         finally:
+            self._active_media_streams.discard("audio_in")
             await receiver.close()
             await client.close()
 
@@ -2018,9 +2194,14 @@ class OmarchyWizardBridge:
         is_camera: bool,
     ) -> None:
         """Receive Continuity Camera or Phone Screen Mirror JPEG frames (piping camera to v4l2loopback when present)."""
+        slot = "camera" if is_camera else "mirror"
+        if slot in self._active_media_streams:
+            await self._send_http_json(writer, HTTPStatus.CONFLICT, {"error": f"{slot} stream already active"})
+            return
         client = await self._upgrade_websocket(reader, writer, headers)
         if client is None:
             return
+        self._active_media_streams.add(slot)
         ffmpeg_proc: asyncio.subprocess.Process | None = None
         if is_camera and shutil.which("ffmpeg"):
             v4l_devs = sorted(Path("/dev").glob("video*"))
@@ -2061,9 +2242,45 @@ class OmarchyWizardBridge:
                     else:
                         omarchy_continuity.set_latest_phone_mirror_jpeg(payload)
         finally:
-            if ffmpeg_proc and ffmpeg_proc.returncode is None:
-                ffmpeg_proc.terminate()
+            self._active_media_streams.discard(slot)
+            if is_camera:
+                omarchy_continuity.clear_camera_jpeg()
+            else:
+                omarchy_continuity.clear_phone_mirror_jpeg()
+            if ffmpeg_proc is not None:
+                if ffmpeg_proc.stdin:
+                    try:
+                        ffmpeg_proc.stdin.close()
+                    except Exception:
+                        pass
+                if ffmpeg_proc.returncode is None:
+                    ffmpeg_proc.terminate()
+                    try:
+                        await asyncio.wait_for(ffmpeg_proc.wait(), timeout=1.5)
+                    except Exception:
+                        try:
+                            ffmpeg_proc.kill()
+                        except Exception:
+                            pass
             await client.close()
+
+    @staticmethod
+    def _configure_ws_keepalive(writer: asyncio.StreamWriter, *, proximity_armed: bool) -> None:
+        """Tune kernel TCP keepalive: 300s idle for zero-drain mobile radio sleep, 20s when Proximity Auto-Lock is armed."""
+        sock = writer.get_extra_info("socket")
+        if sock is None:
+            return
+        try:
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
+            idle_sec = 20 if proximity_armed else 300
+            if hasattr(socket, "TCP_KEEPIDLE"):
+                sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_KEEPIDLE, idle_sec)
+            if hasattr(socket, "TCP_KEEPINTVL"):
+                sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_KEEPINTVL, 5 if proximity_armed else 30)
+            if hasattr(socket, "TCP_KEEPCNT"):
+                sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_KEEPCNT, 3)
+        except OSError:
+            pass
 
     async def _handle_websocket(
         self,
@@ -2074,6 +2291,7 @@ class OmarchyWizardBridge:
         client = await self._upgrade_websocket(reader, writer, headers)
         if client is None:
             return
+        self._configure_ws_keepalive(writer, proximity_armed=False)
         self.ws_clients.add(client)
         try:
             await client.send_json({
@@ -2107,7 +2325,10 @@ class OmarchyWizardBridge:
                                 if dev_name:
                                     client.device_name = dev_name
                                 if "proximity_auto_lock" in msg:
-                                    client.proximity_auto_lock = bool(msg.get("proximity_auto_lock"))
+                                    armed = bool(msg.get("proximity_auto_lock"))
+                                    if armed != client.proximity_auto_lock:
+                                        client.proximity_auto_lock = armed
+                                        self._configure_ws_keepalive(writer, proximity_armed=armed)
                                 omarchy_continuity.update_phone_device_state(
                                     name=dev_name,
                                     battery=int(raw_bat) if isinstance(raw_bat, (int, float)) else None,
@@ -2133,7 +2354,7 @@ class OmarchyWizardBridge:
         try:
             await asyncio.sleep(4.0)
             if not self.ws_clients and self.server is not None:
-                await omarchy_control.perform_control_action("system.lock")
+                await omarchy_control.execute_control_action("system.lock")
         except asyncio.CancelledError:
             pass
         except Exception:
@@ -2147,6 +2368,7 @@ class OmarchyWizardBridge:
         *,
         content_type: str = "application/octet-stream",
         filename: str | None = None,
+        extra_headers: list[str] | None = None,
     ) -> None:
         safe_fn = ""
         if filename:
@@ -2154,10 +2376,16 @@ class OmarchyWizardBridge:
                 ch for ch in filename if ch >= " " and ch not in {'"', "\\", "/", "\r", "\n"}
             ).strip()
         disp = f'Content-Disposition: attachment; filename="{safe_fn}"\r\n' if safe_fn else ""
+        extra = "".join(f"{h}\r\n" for h in (extra_headers or []))
         headers = (
             f"HTTP/1.1 {status.value} {status.phrase}\r\n"
             f"Content-Type: {content_type}\r\n"
+            "Cache-Control: no-store, no-cache, must-revalidate\r\n"
+            "X-Content-Type-Options: nosniff\r\n"
+            "Referrer-Policy: no-referrer\r\n"
+            "X-Frame-Options: DENY\r\n"
             f"{disp}"
+            f"{extra}"
             f"Content-Length: {len(body)}\r\n"
             "Connection: close\r\n\r\n"
         ).encode("utf-8")
@@ -2174,6 +2402,8 @@ class OmarchyWizardBridge:
         headers = (
             f"HTTP/1.1 {status.value} {status.phrase}\r\n"
             "Content-Type: application/json; charset=utf-8\r\n"
+            "Cache-Control: no-store\r\n"
+            "X-Content-Type-Options: nosniff\r\n"
             f"Content-Length: {len(body)}\r\n"
             "Connection: close\r\n\r\n"
         ).encode("ascii")

@@ -448,8 +448,13 @@ def get_active_call_state() -> dict[str, Any] | None:
 
 def set_latest_camera_jpeg(frame: bytes) -> None:
     global _LATEST_PHONE_CAMERA_JPEG
-    if len(frame) <= 2 * 1024 * 1024:
+    if frame.startswith(b"\xff\xd8\xff") and len(frame) <= 2 * 1024 * 1024:
         _LATEST_PHONE_CAMERA_JPEG = frame
+
+
+def clear_camera_jpeg() -> None:
+    global _LATEST_PHONE_CAMERA_JPEG
+    _LATEST_PHONE_CAMERA_JPEG = b""
 
 
 def get_latest_camera_jpeg() -> bytes:
@@ -458,8 +463,13 @@ def get_latest_camera_jpeg() -> bytes:
 
 def set_latest_phone_mirror_jpeg(frame: bytes) -> None:
     global _LATEST_PHONE_MIRROR_JPEG
-    if len(frame) <= 2 * 1024 * 1024:
+    if frame.startswith(b"\xff\xd8\xff") and len(frame) <= 2 * 1024 * 1024:
         _LATEST_PHONE_MIRROR_JPEG = frame
+
+
+def clear_phone_mirror_jpeg() -> None:
+    global _LATEST_PHONE_MIRROR_JPEG
+    _LATEST_PHONE_MIRROR_JPEG = b""
 
 
 def get_latest_phone_mirror_jpeg() -> bytes:
@@ -558,8 +568,17 @@ def clipboard_history_mtime() -> float:
         return 0.0
 
 
-def read_clipboard_history_sync(limit: int = 20) -> list[str]:
-    """Read Omarchy's native clipboard history JSON entries."""
+def _is_sensitive_clipboard_entry(txt: str, redact_secret: str = "") -> bool:
+    low = txt.lower()
+    if "omalink://pair" in low or "omarchy-wizard://pair" in low:
+        return True
+    if redact_secret and len(redact_secret) >= 12 and redact_secret in txt:
+        return True
+    return False
+
+
+def read_clipboard_history_sync(limit: int = 20, redact_secret: str = "") -> list[str]:
+    """Read Omarchy's native clipboard history JSON entries, omitting OmaLink pairing secrets."""
     p = clipboard_history_path()
     if not p.is_file():
         return []
@@ -571,7 +590,7 @@ def read_clipboard_history_sync(limit: int = 20) -> list[str]:
         for entry in raw:
             if isinstance(entry, dict) and entry.get("type") == "text":
                 txt = str(entry.get("text", "")).strip()
-                if txt and txt not in items:
+                if txt and not _is_sensitive_clipboard_entry(txt, redact_secret) and txt not in items:
                     items.append(txt[:2000])
             if len(items) >= limit:
                 break
@@ -840,15 +859,16 @@ async def handoff_to_desktop(**kwargs: Any) -> dict[str, Any]:
     return await asyncio.to_thread(handoff_to_desktop_sync, **kwargs)
 
 
-async def read_continuity_state() -> dict[str, Any]:
-    clip, apps, history = await asyncio.gather(
-        get_clipboard(),
-        asyncio.to_thread(detect_available_apps),
-        asyncio.to_thread(read_clipboard_history_sync, 20),
-    )
+async def read_continuity_state(redact_secret: str = "") -> dict[str, Any]:
+    clip = await get_clipboard()
+    apps = await asyncio.to_thread(detect_available_apps)
+    if isinstance(clip, dict):
+        clip_txt = str(clip.get("text", ""))
+        if _is_sensitive_clipboard_entry(clip_txt, redact_secret):
+            clip = {"ok": True, "text": ""}
     return {
         "clipboard": clip,
-        "clipboard_history": history,
+        "clipboard_history": [],
         "apps": apps,
         "phone": get_phone_device_state(),
         "active_call": get_active_call_state(),

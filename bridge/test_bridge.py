@@ -118,7 +118,9 @@ class BridgeTests(unittest.TestCase):
         asyncio.run(self._run_lifecycle_test())
 
     async def _run_lifecycle_test(self) -> None:
-        bridge = OmarchyWizardBridge(host="127.0.0.1", port=0, token="secret-wizard-token")
+        bridge = OmarchyWizardBridge(
+            host="127.0.0.1", port=0, token="secret-wizard-token", allow_mock=True
+        )
         await bridge.start()
         port = bridge.bound_port
         try:
@@ -860,7 +862,7 @@ class BridgeTests(unittest.TestCase):
 
     def test_session_send_and_close_http_endpoints(self) -> None:
         async def run() -> None:
-            bridge = OmarchyWizardBridge(host="127.0.0.1", port=0, token="sess-tok")
+            bridge = OmarchyWizardBridge(host="127.0.0.1", port=0, token="sess-tok", allow_mock=True)
             await bridge.start()
             try:
                 port = bridge.bound_port
@@ -1599,6 +1601,88 @@ class BridgeTests(unittest.TestCase):
                 await bridge.stop()
 
         asyncio.run(run_continuity_checks())
+
+    def test_security_audit_hardening(self) -> None:
+        import omarchy_files
+
+        # 1. Loopback /8 normalization prevents rate-limiter eviction
+        self.assertEqual(OmarchyWizardBridge._normalize_peer_key("127.0.0.1"), "loopback")
+        self.assertEqual(OmarchyWizardBridge._normalize_peer_key("127.42.99.7"), "loopback")
+        self.assertEqual(OmarchyWizardBridge._normalize_peer_key("::1"), "loopback")
+
+        # 2. Ancestor directory guard blocks trashing/renaming ~/.config & reading /proc/self/environ
+        with self.assertRaises(PermissionError):
+            omarchy_files.read_file_bytes_sync("/proc/self/environ")
+        with tempfile.TemporaryDirectory() as tmpdir:
+            fake_home = Path(tmpdir)
+            (fake_home / ".config" / "omalink").mkdir(parents=True)
+            with mock.patch("omarchy_files.Path.home", return_value=fake_home), mock.patch.dict(
+                os.environ, {"XDG_CONFIG_HOME": str(fake_home / ".config")}, clear=False
+            ):
+                with self.assertRaises(PermissionError):
+                    omarchy_files.trash_entry_sync(str(fake_home / ".config"))
+                with self.assertRaises(PermissionError):
+                    omarchy_files.rename_entry_sync(str(fake_home / ".config"), "config_bak")
+
+        # 3. HTTP security gates: agent allowlist, conversation_id flag-injection, & system.unlock challenge
+        async def run_hardening_checks() -> None:
+            tok = generate_pairing_token()
+            bridge = OmarchyWizardBridge(host="127.0.0.1", port=0, token=tok)
+            await bridge.start()
+            port = bridge.bound_port
+            try:
+                # Arbitrary binary & unenabled mock rejected
+                code_bin, _ = await asyncio.to_thread(
+                    _http_json,
+                    f"http://127.0.0.1:{port}/api/tasks",
+                    "POST",
+                    tok,
+                    {"prompt": "hi", "agent": "/bin/sh"},
+                )
+                self.assertEqual(code_bin, 400)
+
+                code_mock, _ = await asyncio.to_thread(
+                    _http_json,
+                    f"http://127.0.0.1:{port}/api/tasks",
+                    "POST",
+                    tok,
+                    {"prompt": "hi", "agent": "mock"},
+                )
+                self.assertEqual(code_mock, 400)
+
+                # Flag injection in conversation_id rejected
+                code_flag, _ = await asyncio.to_thread(
+                    _http_json,
+                    f"http://127.0.0.1:{port}/api/tasks",
+                    "POST",
+                    tok,
+                    {"prompt": "hi", "agent": "agy", "conversation_id": "--dangerously-skip-permissions"},
+                )
+                self.assertEqual(code_flag, 400)
+
+                # /api/agent/default rejects arbitrary strings
+                code_def, _ = await asyncio.to_thread(
+                    _http_json,
+                    f"http://127.0.0.1:{port}/api/agent/default",
+                    "POST",
+                    tok,
+                    {"agent": "../../etc/passwd"},
+                )
+                self.assertEqual(code_def, 400)
+
+                # system.unlock without biometric challenge_nonce rejected with 403
+                code_unl, _ = await asyncio.to_thread(
+                    _http_json,
+                    f"http://127.0.0.1:{port}/api/system/action",
+                    "POST",
+                    tok,
+                    {"action": "system.unlock"},
+                )
+                self.assertEqual(code_unl, 403)
+            finally:
+                await bridge.stop()
+
+        asyncio.run(run_hardening_checks())
 
 
 if __name__ == "__main__":

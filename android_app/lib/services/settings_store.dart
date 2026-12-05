@@ -70,6 +70,8 @@ class WizardSettings {
     this.launcherIcon = 'classic',
     this.keepAliveBackground = true,
     this.proximityAutoLock = false,
+    this.allowRemoteCallAnswer = false,
+    this.runtimeOverrideHost = '',
     this.savedHosts = const [],
   });
 
@@ -94,19 +96,28 @@ class WizardSettings {
   final String launcherIcon;
   final bool keepAliveBackground;
   final bool proximityAutoLock;
+  final bool allowRemoteCallAnswer;
+  /// Ephemeral failover host (e.g. Tailscale IP) used in memory without overwriting [host] on disk.
+  final String runtimeOverrideHost;
   final List<HostProfile> savedHosts;
+
+  String get effectiveHost =>
+      runtimeOverrideHost.trim().isNotEmpty ? runtimeOverrideHost.trim() : host;
 
   String get httpScheme => useTls ? 'https' : 'http';
   String get wsScheme => useTls ? 'wss' : 'ws';
 
-  String get httpBaseUrl => '$httpScheme://$host:$port';
-  String get wsUrl => '$wsScheme://$host:$port/ws';
-  String get terminalWsUrl => '$wsScheme://$host:$port/ws/terminal';
-  String get desktopWsUrl => '$wsScheme://$host:$port/ws/desktop';
-  String get audioWsUrl => '$wsScheme://$host:$port/ws/audio';
-  String get audioInWsUrl => '$wsScheme://$host:$port/ws/audio-in';
-  String get cameraWsUrl => '$wsScheme://$host:$port/ws/camera';
-  String get phoneMirrorWsUrl => '$wsScheme://$host:$port/ws/phone-mirror';
+  String httpBaseUrlFor(String targetHost) => '$httpScheme://$targetHost:$port';
+  String wsUrlFor(String targetHost, [String path = '/ws']) => '$wsScheme://$targetHost:$port$path';
+
+  String get httpBaseUrl => httpBaseUrlFor(effectiveHost);
+  String get wsUrl => wsUrlFor(effectiveHost, '/ws');
+  String get terminalWsUrl => wsUrlFor(effectiveHost, '/ws/terminal');
+  String get desktopWsUrl => wsUrlFor(effectiveHost, '/ws/desktop');
+  String get audioWsUrl => wsUrlFor(effectiveHost, '/ws/audio');
+  String get audioInWsUrl => wsUrlFor(effectiveHost, '/ws/audio-in');
+  String get cameraWsUrl => wsUrlFor(effectiveHost, '/ws/camera');
+  String get phoneMirrorWsUrl => wsUrlFor(effectiveHost, '/ws/phone-mirror');
 
   WizardSettings copyWith({
     String? host,
@@ -130,6 +141,8 @@ class WizardSettings {
     String? launcherIcon,
     bool? keepAliveBackground,
     bool? proximityAutoLock,
+    bool? allowRemoteCallAnswer,
+    String? runtimeOverrideHost,
     List<HostProfile>? savedHosts,
   }) {
     return WizardSettings(
@@ -154,6 +167,8 @@ class WizardSettings {
       launcherIcon: launcherIcon ?? this.launcherIcon,
       keepAliveBackground: keepAliveBackground ?? this.keepAliveBackground,
       proximityAutoLock: proximityAutoLock ?? this.proximityAutoLock,
+      allowRemoteCallAnswer: allowRemoteCallAnswer ?? this.allowRemoteCallAnswer,
+      runtimeOverrideHost: runtimeOverrideHost ?? this.runtimeOverrideHost,
       savedHosts: savedHosts ?? this.savedHosts,
     );
   }
@@ -181,6 +196,7 @@ class SettingsStore {
   static const _keyLauncherIcon = 'wizard_launcher_icon';
   static const _keyKeepAlive = 'wizard_keep_alive_bg';
   static const _keyProximityLock = 'wizard_proximity_auto_lock';
+  static const _keyAllowCallAnswer = 'wizard_allow_remote_call_answer';
   static const _keySavedHosts = 'wizard_saved_hosts_json';
 
   Future<WizardSettings> load() async {
@@ -228,6 +244,7 @@ class SettingsStore {
       launcherIcon: prefs.getString(_keyLauncherIcon) ?? 'classic',
       keepAliveBackground: prefs.getBool(_keyKeepAlive) ?? true,
       proximityAutoLock: prefs.getBool(_keyProximityLock) ?? false,
+      allowRemoteCallAnswer: prefs.getBool(_keyAllowCallAnswer) ?? false,
       savedHosts: savedHosts,
     );
   }
@@ -238,10 +255,10 @@ class SettingsStore {
     await prefs.setString(_keyHost, settings.host);
     await prefs.setInt(_keyPort, settings.port);
     if (Platform.isAndroid) {
-      await ContinuityService.instance.saveSecureToken(settings.token);
-      await ContinuityService.instance.saveSecureHostsJson(hostsJson);
-      await prefs.remove(_keyToken);
-      await prefs.remove(_keySavedHosts);
+      final tokSaved = await ContinuityService.instance.saveSecureToken(settings.token);
+      final hostsSaved = await ContinuityService.instance.saveSecureHostsJson(hostsJson);
+      if (tokSaved) await prefs.remove(_keyToken);
+      if (hostsSaved) await prefs.remove(_keySavedHosts);
     } else {
       await prefs.setString(_keyToken, settings.token);
       await prefs.setString(_keySavedHosts, hostsJson);
@@ -264,5 +281,6 @@ class SettingsStore {
     await prefs.setString(_keyLauncherIcon, settings.launcherIcon);
     await prefs.setBool(_keyKeepAlive, settings.keepAliveBackground);
     await prefs.setBool(_keyProximityLock, settings.proximityAutoLock);
+    await prefs.setBool(_keyAllowCallAnswer, settings.allowRemoteCallAnswer);
   }
 }

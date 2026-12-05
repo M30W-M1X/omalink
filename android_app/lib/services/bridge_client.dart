@@ -93,6 +93,14 @@ class PendingPhoneHandoffRequest {
   bool matches(PendingPhoneHandoffRequest other) => url == other.url;
 }
 
+class PendingMirrorRequest {
+  const PendingMirrorRequest({required this.requestedAtMs});
+
+  final int requestedAtMs;
+
+  bool matches(PendingMirrorRequest other) => requestedAtMs == other.requestedAtMs;
+}
+
 class BridgeClient extends ChangeNotifier {
   BridgeClient({
     SettingsStore? settingsStore,
@@ -233,6 +241,7 @@ class BridgeClient extends ChangeNotifier {
     if (_settings.useTls && !_settings.demoMode && _settings.host.isNotEmpty) {
       HttpOverrides.global = WizardTlsOverrides(
         allowedHost: _settings.host,
+        allowedAltHost: _settings.tailscaleHost,
         allowedPort: _settings.port,
         pinnedSha256: _settings.tlsFingerprint,
       );
@@ -249,6 +258,9 @@ class BridgeClient extends ChangeNotifier {
 
   PendingPhoneHandoffRequest? _pendingPhoneHandoff;
   PendingPhoneHandoffRequest? get pendingPhoneHandoff => _pendingPhoneHandoff;
+
+  PendingMirrorRequest? _pendingMirror;
+  PendingMirrorRequest? get pendingMirror => _pendingMirror;
   final Set<String> _notifiedTaskIds = <String>{};
   bool _disposed = false;
 
@@ -395,7 +407,9 @@ class BridgeClient extends ChangeNotifier {
           notifyListeners();
         }
       },
+      onPowerNetState: _handlePowerNetState,
     );
+    _powerState = await ContinuityService.instance.getPowerNetState();
 
     if (_settings.demoMode) {
       _activateDemoMode();
@@ -513,10 +527,12 @@ class BridgeClient extends ChangeNotifier {
   Future<void> updateRelayPreferences({
     bool? relayNotifications,
     bool? relayCalls,
+    bool? allowRemoteCallAnswer,
   }) async {
     _settings = _settings.copyWith(
       relayNotifications: relayNotifications,
       relayCalls: relayCalls,
+      allowRemoteCallAnswer: allowRemoteCallAnswer,
     );
     await _settingsStore.save(_settings);
     notifyListeners();
@@ -557,6 +573,11 @@ class BridgeClient extends ChangeNotifier {
 
   bool _isAppForeground = true;
   bool get isAppForeground => _isAppForeground;
+  PowerNetState _powerState = const PowerNetState();
+  PowerNetState get powerState => _powerState;
+  int _consecutiveConnectFailures = 0;
+  String _hibernatedOnNetworkSig = '';
+  DateTime? _lastVitalsRefreshAt;
   int _lastReportedBattery = -1;
   bool? _lastReportedCharging;
   String _lastReportedNetworkType = '';
@@ -565,23 +586,161 @@ class BridgeClient extends ChangeNotifier {
   bool? _lastReportedProximity;
   bool _wasDisconnectedWhileProximityArmed = false;
 
+  /// Human-readable summary of the KDE Connect-style event-driven power state.
+  String get powerStatusSummary {
+    if (_settings.demoMode) {
+      return 'Demo Mode · Zero network or background activity';
+    }
+    if (!_powerState.hasLanOrVpn && _isPrivateLanOnlyTarget()) {
+      return 'Hibernated (No Wi-Fi / VPN) · 0% idle drain until NetworkCallback wakes';
+    }
+    if (_hibernatedOnNetworkSig.isNotEmpty) {
+      return 'Hibernated on unknown Wi-Fi · Waiting for home network change';
+    }
+    if (!_powerState.screenInteractive || _powerState.deviceIdle) {
+      return 'Screen-Off Radio Sleep · Zero timers & zero client pings (DTIM push ready)';
+    }
+    if (_powerState.powerSave) {
+      return 'Battery Saver Throttled · Event-driven pushes only';
+    }
+    return 'Event-Driven Link · NetworkCallback + Zero WakeLocks';
+  }
+
+  bool _isPrivateLanOnlyTarget() {
+    if (_settings.tailscaleHost.trim().isNotEmpty) return false;
+    final h = _settings.host.trim().toLowerCase();
+    if (h.endsWith('.local') || h.startsWith('192.168.') || h.startsWith('10.')) {
+      return true;
+    }
+    final parts = h.split('.');
+    if (parts.length == 4 && parts[0] == '172') {
+      final second = int.tryParse(parts[1]) ?? -1;
+      if (second >= 16 && second <= 31) return true;
+    }
+    return false;
+  }
+
+  void _applyRadioFriendlyPingInterval() {
+    try {
+      // KDE/Apple Continuity trick: disable client-initiated WS pings whenever screen is off
+      // or in Doze/Battery Saver so the Wi-Fi chip stays in low-power IEEE 802.11 DTIM sleep!
+      if (!_powerState.screenInteractive ||
+          _powerState.deviceIdle ||
+          _powerState.powerSave ||
+          !_isAppForeground) {
+        _ws?.pingInterval = null;
+      } else {
+        _ws?.pingInterval = const Duration(seconds: 60);
+      }
+    } catch (_) {}
+  }
+
+  void _handlePowerNetState(PowerNetState next) {
+    if (_disposed) return;
+    final prev = _powerState;
+    _powerState = next;
+
+    // 1. Screen turned OFF or entered Doze / Battery Saver -> freeze all timers & screen streams!
+    if (!next.screenInteractive || next.deviceIdle || next.powerSave) {
+      _vitalsTimer?.cancel();
+      _batteryTimer?.cancel();
+      _applyRadioFriendlyPingInterval();
+      if (!next.screenInteractive) {
+        if (_phoneMirrorStreaming) {
+          unawaited(stopPhoneMirrorStream());
+        }
+        unawaited(ContinuityService.instance.stopGyroPointer());
+      }
+    }
+
+    // 2. Charging cable plugged/unplugged -> single event-driven battery push (zero polling!)
+    if (next.reason == 'power_connected' || next.reason == 'power_disconnected') {
+      if (!_settings.demoMode && _connectionState == BridgeConnectionState.connected) {
+        unawaited(_reportDeviceBattery(force: true));
+      }
+    }
+
+    // 3. Network signature changed or Wi-Fi/VPN came online -> wake from hibernation immediately!
+    final netChanged = next.networkSig != prev.networkSig;
+    final lanCameUp = !prev.hasLanOrVpn && next.hasLanOrVpn;
+    if (netChanged || lanCameUp) {
+      _hibernatedOnNetworkSig = '';
+      _consecutiveConnectFailures = 0;
+      if (!_settings.demoMode) {
+        if (!next.hasLanOrVpn && _isPrivateLanOnlyTarget()) {
+          // Walked out of Wi-Fi onto mobile data without Tailscale -> stop retrying immediately!
+          _reconnectTimer?.cancel();
+          if (_settings.proximityAutoLock) {
+            _wasDisconnectedWhileProximityArmed = true;
+          }
+          unawaited(_disconnectSocket());
+          _connectionState = BridgeConnectionState.disconnected;
+          notifyListeners();
+          return;
+        }
+        if (_connectionState != BridgeConnectionState.connected &&
+            _connectionState != BridgeConnectionState.connecting) {
+          unawaited(connect());
+          return;
+        } else if (netChanged && _connectionState == BridgeConnectionState.connected) {
+          unawaited(_reportDeviceBattery(force: true));
+        }
+      }
+    } else if (!next.hasLanOrVpn && _isPrivateLanOnlyTarget() && !_settings.demoMode) {
+      _reconnectTimer?.cancel();
+      if (_settings.proximityAutoLock) {
+        _wasDisconnectedWhileProximityArmed = true;
+      }
+      if (_connectionState != BridgeConnectionState.disconnected) {
+        unawaited(_disconnectSocket());
+        _connectionState = BridgeConnectionState.disconnected;
+      }
+      notifyListeners();
+      return;
+    }
+
+    // 4. Screen turned ON -> restore interactive timers and refresh shade once if stale (>60s)
+    if (!prev.screenInteractive && next.screenInteractive && !_settings.demoMode) {
+      _applyRadioFriendlyPingInterval();
+      if (_isAppForeground) {
+        _startBatteryHeartbeat();
+        _startVitalsTicker();
+      }
+      final wsOpen = _ws != null && _ws!.readyState == WebSocket.open;
+      if (!wsOpen && _connectionState != BridgeConnectionState.connecting) {
+        _hibernatedOnNetworkSig = '';
+        unawaited(connect());
+      } else {
+        final now = DateTime.now();
+        if (_lastVitalsRefreshAt == null ||
+            now.difference(_lastVitalsRefreshAt!).inSeconds >= 60) {
+          unawaited(refreshVitalsShade());
+        }
+        unawaited(_reportDeviceBattery());
+      }
+    }
+    notifyListeners();
+  }
+
   void setAppLifecycle({required bool isForeground}) {
     if (_isAppForeground == isForeground) {
       if (isForeground) ensureConnectedOnResume();
       return;
     }
     _isAppForeground = isForeground;
-    // Dynamically throttle WebSocket ping & polling timers in background to save battery
-    try {
-      _ws?.pingInterval = isForeground
-          ? const Duration(seconds: 45)
-          : const Duration(seconds: 120);
-    } catch (_) {}
-    if (!_settings.demoMode) {
+    _applyRadioFriendlyPingInterval();
+    if (!isForeground) {
+      // Never poll timers in the background — rely strictly on push WebSocket + OS Broadcasts!
+      _batteryTimer?.cancel();
+      _vitalsTimer?.cancel();
+      if (_phoneMirrorStreaming) {
+        unawaited(stopPhoneMirrorStream());
+      }
+    } else if (!_settings.demoMode) {
+      _hibernatedOnNetworkSig = '';
+      _consecutiveConnectFailures = 0;
       _startBatteryHeartbeat();
       _startVitalsTicker();
-    }
-    if (isForeground) {
       ensureConnectedOnResume();
     }
   }
@@ -612,6 +771,13 @@ class BridgeClient extends ChangeNotifier {
       _activateDemoMode();
       return;
     }
+    if (!_powerState.hasLanOrVpn && _isPrivateLanOnlyTarget()) {
+      _reconnectTimer?.cancel();
+      _connectionState = BridgeConnectionState.disconnected;
+      _lastError = 'Waiting for Wi-Fi or Tailscale network (0% battery hibernation)';
+      notifyListeners();
+      return;
+    }
     if (_settings.keepAliveBackground) {
       unawaited(
         ContinuityService.instance.startBackgroundService(
@@ -621,6 +787,7 @@ class BridgeClient extends ChangeNotifier {
     }
     _reconnectTimer?.cancel();
     await _disconnectSocket();
+    _configureTlsOverrides();
     _connectionState = BridgeConnectionState.connecting;
     _lastError = null;
     notifyListeners();
@@ -634,22 +801,25 @@ class BridgeClient extends ChangeNotifier {
       }
 
       try {
-        _ws = await openWs(_settings.wsUrl);
+        _ws = await openWs(_settings.wsUrlFor(_settings.host, '/ws'));
+        if (_settings.runtimeOverrideHost.isNotEmpty) {
+          _settings = _settings.copyWith(runtimeOverrideHost: '');
+        }
         _usingTailscaleFailover = false;
       } catch (lanErr) {
         final tsHost = _settings.tailscaleHost.trim();
         if (tsHost.isNotEmpty && tsHost != _settings.host.trim()) {
-          final tsWsUrl = '${_settings.wsScheme}://$tsHost:${_settings.port}/ws';
+          final tsWsUrl = _settings.wsUrlFor(tsHost, '/ws');
           _ws = await openWs(tsWsUrl);
-          _settings = _settings.copyWith(host: tsHost);
+          _settings = _settings.copyWith(runtimeOverrideHost: tsHost);
           _usingTailscaleFailover = true;
         } else {
           rethrow;
         }
       }
-      _ws!.pingInterval = _isAppForeground
-          ? const Duration(seconds: 45)
-          : const Duration(seconds: 120);
+      _consecutiveConnectFailures = 0;
+      _hibernatedOnNetworkSig = '';
+      _applyRadioFriendlyPingInterval();
 
       _connectionState = BridgeConnectionState.connected;
       _wsSub = _ws!.listen(
@@ -692,9 +862,31 @@ class BridgeClient extends ChangeNotifier {
       _wasDisconnectedWhileProximityArmed = true;
     }
     _connectionState = BridgeConnectionState.disconnected;
-    notifyListeners();
     _reconnectTimer?.cancel();
-    _reconnectTimer = Timer(const Duration(seconds: 5), () {
+
+    // KDE Connect battery rule #1: if there is no Wi-Fi/VPN for a private LAN host,
+    // schedule ZERO timers — ConnectivityManager.NetworkCallback will wake us instantly!
+    if (!_powerState.hasLanOrVpn && _isPrivateLanOnlyTarget()) {
+      notifyListeners();
+      return;
+    }
+
+    _consecutiveConnectFailures++;
+    // KDE Connect battery rule #2: on an unknown Wi-Fi network in background/screen-off,
+    // stop retrying after 4 exponential attempts until NetworkCallback reports a network change!
+    if ((!_isAppForeground || !_powerState.screenInteractive || _powerState.deviceIdle) &&
+        _consecutiveConnectFailures >= 4 &&
+        _powerState.networkSig.isNotEmpty) {
+      _hibernatedOnNetworkSig = _powerState.networkSig;
+      notifyListeners();
+      return;
+    }
+
+    const backoffSecs = <int>[3, 8, 20, 45, 90];
+    final idx = (_consecutiveConnectFailures - 1).clamp(0, backoffSecs.length - 1);
+    final delaySec = backoffSecs[idx];
+    notifyListeners();
+    _reconnectTimer = Timer(Duration(seconds: delaySec), () {
       if (!_disposed && !_settings.demoMode) {
         unawaited(connect());
       }
@@ -880,22 +1072,39 @@ class BridgeClient extends ChangeNotifier {
           }
           break;
         case 'phone.call_action':
-          final act = data['action']?.toString().trim() ?? '';
+          final act = data['action']?.toString().trim().toLowerCase() ?? '';
           final numStr = data['number']?.toString().trim() ?? '';
-          if (act.isNotEmpty) {
-            unawaited(ContinuityService.instance.handleCallAction(act, number: numStr));
-            _recordContinuityActivity('call', 'Desktop Call Control', act.toUpperCase());
+          if (act == 'decline' && _settings.relayCalls) {
+            unawaited(ContinuityService.instance.handleCallAction('decline'));
+            _recordContinuityActivity('call', 'Desktop Call Control', 'DECLINED');
+          } else if (act == 'accept' && _settings.relayCalls && _settings.allowRemoteCallAnswer) {
+            unawaited(ContinuityService.instance.handleCallAction('accept'));
+            _recordContinuityActivity('call', 'Desktop Call Control', 'ANSWERED');
+          } else if (act == 'accept') {
+            _continuityBanner = 'Enable "Allow Remote Call Answer" in Continuity to answer calls from PC';
+            notifyListeners();
+          } else if (act == 'dial' && _isAppForeground && numStr.isNotEmpty) {
+            unawaited(ContinuityService.instance.handleCallAction('dial', number: numStr));
+            _recordContinuityActivity('call', 'Desktop Dialer', numStr);
           }
           break;
         case 'phone.hotspot_request':
-          unawaited(ContinuityService.instance.openHotspotSettings());
           _continuityBanner = 'Desktop requested Personal Hotspot';
-          _recordContinuityActivity('handoff', 'Personal Hotspot', 'Opened Hotspot controls');
+          _recordContinuityActivity('handoff', 'Personal Hotspot', 'Requested from Omarchy');
+          if (_isAppForeground && _powerState.screenInteractive) {
+            unawaited(ContinuityService.instance.openHotspotSettings());
+          } else {
+            notifyListeners();
+          }
           break;
         case 'phone.mirror_request':
-          unawaited(startPhoneMirrorStream());
-          _continuityBanner = 'Streaming Phone Mirror to Omarchy desktop';
-          _recordContinuityActivity('handoff', 'Phone Mirroring', 'Started screen mirror stream');
+          if (!_phoneMirrorStreaming) {
+            _pendingMirror = PendingMirrorRequest(
+              requestedAtMs: DateTime.now().millisecondsSinceEpoch,
+            );
+            _continuityBanner = 'Omarchy desktop requested Phone Screen Mirroring';
+            notifyListeners();
+          }
           break;
         case 'sessions.updated':
           final rawSessions = data['sessions'] as List<dynamic>?;
@@ -1626,11 +1835,20 @@ class BridgeClient extends ChangeNotifier {
 
   void _startBatteryHeartbeat() {
     _batteryTimer?.cancel();
-    final interval = _isAppForeground
-        ? const Duration(minutes: 2)
-        : const Duration(minutes: 10);
-    _batteryTimer = Timer.periodic(interval, (_) {
-      if (!_disposed && !_settings.demoMode) {
+    // Never run periodic battery polling in background or when screen is off —
+    // OS power broadcasts + interactive foreground checks handle everything!
+    if (_settings.demoMode ||
+        !_isAppForeground ||
+        !_powerState.screenInteractive ||
+        _powerState.deviceIdle ||
+        _powerState.powerSave) {
+      return;
+    }
+    _batteryTimer = Timer.periodic(const Duration(minutes: 3), (_) {
+      if (!_disposed &&
+          !_settings.demoMode &&
+          _isAppForeground &&
+          _powerState.screenInteractive) {
         unawaited(_reportDeviceBattery());
       }
     });
@@ -1911,12 +2129,21 @@ class BridgeClient extends ChangeNotifier {
 
   void _startVitalsTicker() {
     _vitalsTimer?.cancel();
-    if (_settings.demoMode) return;
-    final interval = _isAppForeground
-        ? const Duration(seconds: 60)
-        : const Duration(minutes: 10);
-    _vitalsTimer = Timer.periodic(interval, (_) {
-      if (!_disposed && !_settings.demoMode && _settings.vitalsNotification) {
+    // Zero background HTTP polling: nobody can view the shade while screen is off,
+    // and ACTION_SCREEN_ON / app resume refreshes it immediately on wake!
+    if (_settings.demoMode ||
+        !_isAppForeground ||
+        !_powerState.screenInteractive ||
+        _powerState.deviceIdle ||
+        _powerState.powerSave) {
+      return;
+    }
+    _vitalsTimer = Timer.periodic(const Duration(seconds: 60), (_) {
+      if (!_disposed &&
+          !_settings.demoMode &&
+          _settings.vitalsNotification &&
+          _isAppForeground &&
+          _powerState.screenInteractive) {
         unawaited(refreshVitalsShade());
       }
     });
@@ -1937,6 +2164,7 @@ class BridgeClient extends ChangeNotifier {
       await _notifications.cancelVitalsNotification();
       return;
     }
+    _lastVitalsRefreshAt = DateTime.now();
     if (_settings.demoMode) {
       await refreshAgentUsage();
       await _pushVitalsShadeIfEnabled();
@@ -2454,9 +2682,18 @@ class BridgeClient extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<String?> acceptIncomingFileOffer() async {
+  Future<String?> acceptIncomingFileOffer([Map<String, dynamic>? expected]) async {
     final offer = _incomingFileOffer;
     if (offer == null) return null;
+    if (expected != null &&
+        (!identical(offer, expected) ||
+            offer['path'] != expected['path'] ||
+            offer['name'] != expected['name'] ||
+            offer['size'] != expected['size'])) {
+      _incomingFileOffer = null;
+      notifyListeners();
+      return null;
+    }
     final path = offer['path']?.toString() ?? '';
     final name = offer['name']?.toString() ?? 'file.bin';
     _incomingFileOffer = null;
@@ -2594,7 +2831,7 @@ class BridgeClient extends ChangeNotifier {
             Uri.parse('${_settings.httpBaseUrl}/api/files/upload'),
             headers: _headers,
             body: jsonEncode({
-              'directory': targetDir,
+              'dir': targetDir,
               'filename': filename,
               'data_base64': b64,
             }),
@@ -2610,12 +2847,54 @@ class BridgeClient extends ChangeNotifier {
   }
 
   Future<bool> authenticateAndUnlockDesktop() async {
-    final authed = await ContinuityService.instance.authenticateBiometric(
-      title: 'Unlock Omarchy Desktop',
-      subtitle: 'Authenticate to unlock ${_systemState.hostname}',
-    );
-    if (!authed) return false;
-    return sendControlAction('system.unlock');
+    if (_settings.demoMode) {
+      final authed = await ContinuityService.instance.authenticateBiometric(
+        title: 'Unlock Omarchy Desktop',
+        subtitle: 'Authenticate to unlock ${_systemState.hostname}',
+      );
+      if (!authed) return false;
+      return sendControlAction('system.unlock');
+    }
+    try {
+      final chalResp = await http
+          .post(
+            Uri.parse('${_settings.httpBaseUrl}/api/security/challenge'),
+            headers: _headers,
+            body: jsonEncode({
+              'title': 'Unlock Omarchy Desktop',
+              'subtitle': 'Authenticate to unlock ${_systemState.hostname}',
+              'ttl': 30,
+            }),
+          )
+          .timeout(const Duration(seconds: 5));
+      if (chalResp.statusCode < 200 || chalResp.statusCode >= 300) {
+        return false;
+      }
+      final chalJson = jsonDecode(chalResp.body) as Map<String, dynamic>;
+      final nonce = chalJson['nonce']?.toString() ?? '';
+      if (nonce.isEmpty) return false;
+
+      final authed = await ContinuityService.instance.authenticateBiometric(
+        title: 'Unlock Omarchy Desktop',
+        subtitle: 'Authenticate to unlock ${_systemState.hostname}',
+      );
+      await http
+          .post(
+            Uri.parse(
+              '${_settings.httpBaseUrl}/api/security/challenge/${Uri.encodeComponent(nonce)}/respond',
+            ),
+            headers: _headers,
+            body: jsonEncode({'approved': authed}),
+          )
+          .timeout(const Duration(seconds: 5));
+      if (!authed) return false;
+      return await sendControlAction(
+        'system.unlock',
+        params: {'challenge_nonce': nonce},
+      );
+    } catch (_) {
+      return false;
+    }
   }
 
   Future<WorkspaceDiff?> fetchWorkspaceDiff(String workspace) async {
@@ -2788,6 +3067,30 @@ class BridgeClient extends ChangeNotifier {
     return opened;
   }
 
+  void dismissPendingMirror([PendingMirrorRequest? expected]) {
+    if (_pendingMirror == null) return;
+    _pendingMirror = null;
+    notifyListeners();
+  }
+
+  Future<bool> confirmPendingMirror(PendingMirrorRequest expected) async {
+    final current = _pendingMirror;
+    if (current == null) return false;
+    if (!identical(current, expected) || !current.matches(expected)) {
+      _pendingMirror = null;
+      notifyListeners();
+      return false;
+    }
+    _pendingMirror = null;
+    notifyListeners();
+    final ok = await startPhoneMirrorStream();
+    if (ok) {
+      _continuityBanner = 'Streaming Phone Mirror to Omarchy desktop';
+      _recordContinuityActivity('handoff', 'Phone Mirroring', 'Approved screen mirror stream');
+    }
+    return ok;
+  }
+
   Future<void> updateProximityAutoLock(bool enabled) async {
     _settings = _settings.copyWith(proximityAutoLock: enabled);
     if (!enabled) {
@@ -2817,7 +3120,7 @@ class BridgeClient extends ChangeNotifier {
             Uri.parse('${_settings.httpBaseUrl}/api/desktop/sidecar'),
             headers: _headers,
             body: jsonEncode({
-              'enable': targetEnable,
+              'enabled': targetEnable,
               'width': width,
               'height': height,
             }),

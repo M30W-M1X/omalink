@@ -174,6 +174,7 @@ def _extract_service_bridge_script(unit_path: Path) -> Path | None:
     except OSError:
         return None
     in_service = False
+    found_exec: Path | None = None
     for raw_line in lines:
         line = raw_line.strip()
         if not line or line.startswith("#") or line.startswith(";"):
@@ -181,7 +182,13 @@ def _extract_service_bridge_script(unit_path: Path) -> Path | None:
         if line.startswith("[") and line.endswith("]"):
             in_service = line == "[Service]"
             continue
-        if in_service and line.startswith("ExecStart="):
+        if not in_service:
+            continue
+        if line.startswith(("ExecStartPre=", "ExecStartPost=", "ExecStopPost=", "LD_PRELOAD=")):
+            return None
+        if line.startswith("Environment=") and "PYTHONPATH" in line:
+            return None
+        if line.startswith("ExecStart="):
             exec_cmd = line.split("=", 1)[1].strip()
             try:
                 parts = shlex.split(exec_cmd)
@@ -191,14 +198,16 @@ def _extract_service_bridge_script(unit_path: Path) -> Path | None:
                 return None
             if not Path(parts[0]).name.startswith("python"):
                 return None
+            if any(arg.startswith("--token") or arg == "--insecure-http" for arg in parts[2:]):
+                return None
             script_path = Path(parts[1])
             if script_path.is_symlink() or not script_path.is_file():
                 return None
             resolved = script_path.resolve()
             if resolved.name != "omarchy_wizard_bridge.py" or resolved.parent.name != "bridge":
                 return None
-            return resolved
-    return None
+            found_exec = resolved
+    return found_exec
 
 
 def verify_installed_deployment() -> tuple[bool, str]:
@@ -453,8 +462,23 @@ def toggle_bridge(state: str, port: int) -> dict:
         for unit in (SERVICE_UNIT, LEGACY_SERVICE_UNIT):
             if service_unit_path(unit).exists():
                 subprocess.run(["systemctl", "--user", "stop", unit], check=False, timeout=5)
-    if shutil.which("pkill"):
-        subprocess.run(["pkill", "-f", "omarchy_wizard_bridge.py"], check=False, timeout=3)
+    # Terminate only actual bridge Python processes owned by this UID (never broad pkill -f)
+    my_uid = os.getuid()
+    my_pid = os.getpid()
+    for proc_dir in Path("/proc").iterdir():
+        if not proc_dir.name.isdigit():
+            continue
+        pid = int(proc_dir.name)
+        if pid <= 1 or pid == my_pid:
+            continue
+        try:
+            if proc_dir.stat().st_uid != my_uid:
+                continue
+            cmdline = (proc_dir / "cmdline").read_bytes().split(b"\x00")
+            if len(cmdline) >= 2 and cmdline[1].decode("utf-8", errors="ignore").endswith("/bridge/omarchy_wizard_bridge.py"):
+                os.kill(pid, 15)
+        except Exception:
+            continue
 
     return get_status(port)
 
@@ -506,36 +530,45 @@ def main() -> None:
         return
 
     if args.call_action:
+        call_payload: dict = {"action": args.call_action}
+        if args.target_client_id.strip():
+            call_payload["target_client_id"] = args.target_client_id.strip()
         res, _ = _local_request(
             args.port,
             "/api/continuity/call-action",
             token,
             method="POST",
-            payload={"action": args.call_action},
+            payload=call_payload,
             timeout=2.0,
         )
         print(json.dumps({"action": "call", "callAction": args.call_action, "ok": bool(res and res.get("ok"))}))
         return
 
     if args.hotspot:
+        hs_payload: dict = {"enable": True}
+        if args.target_client_id.strip():
+            hs_payload["target_client_id"] = args.target_client_id.strip()
         res, _ = _local_request(
             args.port,
             "/api/continuity/hotspot",
             token,
             method="POST",
-            payload={"enable": True},
+            payload=hs_payload,
             timeout=2.0,
         )
         print(json.dumps({"action": "hotspot", "ok": bool(res and res.get("ok"))}))
         return
 
     if args.mirror_phone:
+        mir_payload: dict = {}
+        if args.target_client_id.strip():
+            mir_payload["target_client_id"] = args.target_client_id.strip()
         res, _ = _local_request(
             args.port,
             "/api/continuity/mirror-phone",
             token,
             method="POST",
-            payload={},
+            payload=mir_payload,
             timeout=3.0,
         )
         print(json.dumps({"action": "mirror_phone", "ok": bool(res and res.get("ok"))}))

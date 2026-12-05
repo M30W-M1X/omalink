@@ -148,7 +148,7 @@ class _ArcaneDeckScreenState extends State<ArcaneDeckScreen> {
             icon: s.audio.micMuted ? Icons.mic_off_rounded : Icons.mic_rounded,
             accent: s.audio.micMuted ? WizardColors.coralError : WizardColors.cyanArcane,
             active: s.audio.micMuted,
-            onTap: () => _dispatch('audio.mic_mute_toggle'),
+            onTap: () => _dispatch('audio.toggle_mic_mute'),
           ),
           _DeckTileData(
             label: widget.client.audioStreaming ? 'Stop Audio' : 'PC -> Phone',

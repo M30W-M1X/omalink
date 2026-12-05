@@ -261,13 +261,32 @@ class _SettingsScreenState extends State<SettingsScreen> {
                           avatar: Icon(Icons.computer_rounded, size: 16, color: WizardColors.cyanArcane),
                           label: Text('${b.name} (${b.host}:${b.port})'),
                           onPressed: () {
+                            final prevHost = widget.client.settings.host.trim();
+                            final matchedSaved = widget.client.settings.savedHosts
+                                .where((h) => h.host == b.host && h.port == b.port)
+                                .firstOrNull;
                             setState(() {
                               _demoMode = false;
                               _hostController.text = b.host;
                               _portController.text = b.port.toString();
                               _useTls = b.tls;
                               _fpController.text = b.fingerprint;
+                              // Never send an existing bearer token to an unknown mDNS host!
+                              if (matchedSaved != null) {
+                                _tokenController.text = matchedSaved.token;
+                              } else if (b.host != prevHost) {
+                                _tokenController.clear();
+                              }
                             });
+                            if (!b.tls) {
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                const SnackBar(
+                                  content: Text(
+                                    'Warning: Discovered bridge is advertising unencrypted HTTP. Prefer TLS QR pairing.',
+                                  ),
+                                ),
+                              );
+                            }
                           },
                         );
                       }).toList(),
@@ -365,9 +384,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     runSpacing: 6,
                     children: const [
                       ('system.lock', 'Lock Omarchy'),
-                      ('system.unlock', 'Unlock Omarchy'),
                       ('media.play_pause', 'Play / Pause'),
-                      ('audio.mic_mute_toggle', 'Mute Mic'),
+                      ('audio.toggle_mic_mute', 'Mute Mic'),
                       ('toggle.nightlight', 'Nightlight'),
                       ('system.screenshot', 'Screenshot'),
                     ].map((pair) {
@@ -575,6 +593,31 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     activeThumbColor: WizardColors.emeraldSage,
                     value: widget.client.settings.proximityAutoLock,
                     onChanged: (val) => widget.client.updateProximityAutoLock(val),
+                  ),
+                  Container(
+                    width: double.infinity,
+                    margin: const EdgeInsets.only(top: 6, bottom: 8),
+                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+                    decoration: BoxDecoration(
+                      color: WizardColors.obsidian,
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(color: WizardColors.borderSubtle),
+                    ),
+                    child: Row(
+                      children: [
+                        Icon(Icons.bolt_rounded, size: 16, color: WizardColors.emeraldSage),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            widget.client.powerStatusSummary,
+                            style: TextStyle(
+                              color: WizardColors.textMuted,
+                              fontSize: 11.5,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
                   ),
                   const SizedBox(height: 4),
                   SizedBox(
