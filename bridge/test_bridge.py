@@ -1103,6 +1103,134 @@ class BridgeTests(unittest.TestCase):
 
         asyncio.run(run_clip_checks())
 
+    def test_status_helper_requires_verified_deployment_before_starting(self) -> None:
+        import hashlib
+        import importlib.util
+
+        status_path = Path(__file__).resolve().parent.parent / "omarchy-plugin" / "status.py"
+        spec = importlib.util.spec_from_file_location("omalink_status_verify_test", status_path)
+        self.assertIsNotNone(spec)
+        status_mod = importlib.util.module_from_spec(spec)
+        assert spec.loader is not None
+        spec.loader.exec_module(status_mod)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            xdg = root / "config"
+            install_dir = root / "install"
+            (install_dir / "bridge").mkdir(parents=True)
+            (install_dir / "manifest.json").write_text(json.dumps({"version": "3.7.2"}), encoding="utf-8")
+            for rel in status_mod.BRIDGE_INTEGRITY_FILES:
+                if rel == "manifest.json":
+                    continue
+                (install_dir / rel).write_text(f"# {rel}\n", encoding="utf-8")
+
+            bridge_script = (install_dir / "bridge" / "omarchy_wizard_bridge.py").resolve()
+            unit_dir = xdg / "systemd" / "user"
+            unit_dir.mkdir(parents=True)
+            unit_file = unit_dir / status_mod.SERVICE_UNIT
+            unit_file.write_text(
+                "[Unit]\nDescription=Test\n\n[Service]\n"
+                f"ExecStart=/usr/bin/python3 {bridge_script} --host 0.0.0.0 --port 7842 --tls\n",
+                encoding="utf-8",
+            )
+
+            digests = {
+                rel: hashlib.sha256((install_dir / rel).read_bytes()).hexdigest()
+                for rel in status_mod.BRIDGE_INTEGRITY_FILES
+            }
+            deploy_dir = xdg / "omalink"
+            deploy_dir.mkdir(parents=True)
+            deploy_file = deploy_dir / status_mod.DEPLOYMENT_FILE
+
+            with mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": str(xdg)}, clear=False), \
+                 mock.patch.object(status_mod, "read_plugin_version", return_value="3.7.2"), \
+                 mock.patch.object(status_mod, "_local_request", return_value=(None, False)), \
+                 mock.patch.object(status_mod.shutil, "which", return_value="/usr/bin/systemctl"), \
+                 mock.patch.object(status_mod.subprocess, "run") as mocked_run, \
+                 mock.patch.object(status_mod.subprocess, "Popen") as mocked_popen:
+
+                # 1. Missing deployment.json must fail closed without touching systemd or Popen
+                ok, reason = status_mod.verify_installed_deployment()
+                self.assertFalse(ok)
+                self.assertIn("install.sh", reason)
+                snap = status_mod.toggle_bridge("on", 7842)
+                self.assertFalse(snap["bridgeVerified"])
+                self.assertTrue(snap.get("error"))
+                mocked_run.assert_not_called()
+                mocked_popen.assert_not_called()
+
+                # 2. Unverified deployment (verified=False) must fail closed
+                deploy_meta = {
+                    "verified": False,
+                    "version": "3.7.2",
+                    "install_dir": str(install_dir),
+                    "bridge_script": str(bridge_script),
+                    "service_unit": status_mod.SERVICE_UNIT,
+                    "digests": digests,
+                }
+                deploy_file.write_text(json.dumps(deploy_meta), encoding="utf-8")
+                self.assertFalse(status_mod.verify_installed_deployment()[0])
+
+                # 3. Version mismatch must fail closed
+                deploy_meta["verified"] = True
+                deploy_meta["version"] = "3.7.1"
+                deploy_file.write_text(json.dumps(deploy_meta), encoding="utf-8")
+                self.assertFalse(status_mod.verify_installed_deployment()[0])
+
+                # 4. Tampered bridge file must fail closed
+                deploy_meta["version"] = "3.7.2"
+                deploy_file.write_text(json.dumps(deploy_meta), encoding="utf-8")
+                self.assertTrue(status_mod.verify_installed_deployment()[0])
+                (install_dir / "bridge" / "omarchy_wizard_bridge.py").write_text("# tampered\n", encoding="utf-8")
+                self.assertFalse(status_mod.verify_installed_deployment()[0])
+
+                # 5. Restored file passes verification and starts via systemctl only (never Popen)
+                (install_dir / "bridge" / "omarchy_wizard_bridge.py").write_text(
+                    "# bridge/omarchy_wizard_bridge.py\n", encoding="utf-8"
+                )
+                self.assertTrue(status_mod.verify_installed_deployment()[0])
+                with mock.patch.object(status_mod.time, "sleep"):
+                    status_mod.toggle_bridge("on", 7842)
+                mocked_run.assert_called_once_with(
+                    ["systemctl", "--user", "start", status_mod.SERVICE_UNIT], check=False, timeout=5
+                )
+                mocked_popen.assert_not_called()
+
+    def test_status_helper_reads_bounded_reply_from_stdin_only(self) -> None:
+        import importlib.util
+        import io
+        import subprocess
+        import sys
+
+        status_path = Path(__file__).resolve().parent.parent / "omarchy-plugin" / "status.py"
+        spec = importlib.util.spec_from_file_location("omalink_status_reply_test", status_path)
+        self.assertIsNotNone(spec)
+        status_mod = importlib.util.module_from_spec(spec)
+        assert spec.loader is not None
+        spec.loader.exec_module(status_mod)
+
+        # JSON payload over stdin preserves newlines safely
+        payload = json.dumps({"text": "On my way!\nSee you soon"}).encode("utf-8") + b"\n"
+        self.assertEqual(status_mod.read_reply_text_from_stdin(io.BytesIO(payload)), "On my way!\nSee you soon")
+
+        # Plain text line over stdin works
+        self.assertEqual(status_mod.read_reply_text_from_stdin(io.BytesIO(b"Sounds good\n")), "Sounds good")
+
+        # Oversized stdin payload is rejected
+        oversized = (b"a" * (status_mod.MAX_REPLY_STDIN_BYTES + 64)) + b"\n"
+        self.assertEqual(status_mod.read_reply_text_from_stdin(io.BytesIO(oversized)), "")
+
+        # Legacy --reply-text CLI argument must be rejected by argparse
+        proc = subprocess.run(
+            [sys.executable, str(status_path), "--reply-id", "msg-1", "--reply-text", "secret"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("unrecognized arguments", proc.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

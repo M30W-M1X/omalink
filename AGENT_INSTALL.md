@@ -97,9 +97,9 @@ Check `missing_optional_tools` from Step 2. All core features work without them,
 If any desired package is missing or if UFW is active and blocking LAN port `7842/tcp`, **ask the user before running `sudo`**:
 
 ```bash
-# Only after user confirmation:
+# Only after user confirmation (replace <LAN_SUBNET>, e.g. 192.168.1.0/24, or use `in on tailscale0`):
 sudo pacman -S --needed grim wtype wl-clipboard avahi qrencode
-sudo ufw allow 7842/tcp
+sudo ufw allow from <LAN_SUBNET> to any port 7842 proto tcp
 ```
 
 ### Step 5 — Report Back to the User
@@ -123,7 +123,7 @@ Give the user a concise summary with:
 | Symptom | Diagnosis & Fix |
 | --- | --- |
 | `bridge_ping_ok: false` | Run `journalctl --user -u omalink-bridge.service -n 40 --no-pager`. Check if another process holds port `7842` (`ss -tlnp \| grep 7842`) or re-run with `--port <alt>`. |
-| Phone cannot reach LAN IP | Check `ufw status` (ask user to run `sudo ufw allow 7842/tcp`) or verify phone and host share the same Wi-Fi/Tailscale network. |
+| Phone cannot reach LAN IP | Check `ufw status` (ask user to run `sudo ufw allow from <LAN_SUBNET> to any port 7842 proto tcp`, or `sudo ufw allow in on tailscale0 to any port 7842 proto tcp`) or verify phone and host share the same Wi-Fi/Tailscale network. |
 | Top-bar OmaLink icon missing or no QR code | Run `omarchy plugin validate ~/.config/omarchy/plugins/omalink.panel`, `omarchy plugin enable omalink.panel`, and `omarchy-restart-shell`. Ensure `qrencode` is installed. |
 | Remote Desktop black screen or no input | Ensure Wayland session has `WAYLAND_DISPLAY` in systemd user env (`systemctl --user import-environment WAYLAND_DISPLAY HYPRLAND_INSTANCE_SIGNATURE`) and `grim` + `wtype` are installed. |
 | Uninstall cleanly | Run `./install.sh --uninstall` (add `--purge` to also delete `~/.config/omalink`). |

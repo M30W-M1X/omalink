@@ -30,6 +30,7 @@ LEGACY_PLUGIN_DEST="${XDG_CONFIG_HOME:-$HOME/.config}/omarchy/plugins/wizard-pan
 CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/omalink"
 TOKEN_FILE="$CONFIG_DIR/token"
 CERT_FILE="$CONFIG_DIR/cert.pem"
+DEPLOYMENT_FILE="$CONFIG_DIR/deployment.json"
 
 INSTALL_DIR=""
 GIT_REF="${OMALINK_REF:-$DEFAULT_REF}"
@@ -184,8 +185,8 @@ verify_runtime_digests() {
 b7dd6b9958741d23d8e5e4c65db0a7311c51779e61b42c1a06a565c32189e749  bridge/omarchy_files.py
 116a0231c0ea8edf2d19a6150b18fdb19aed83c34556e823b738b73c45bd0fca  bridge/omarchy_pty.py
 66d185f29f85f98a439350b895e46b9a1bc8d16fae195eddcac47e7faabc9ceb  bridge/omarchy_sessions.py
-8a72dee0c026980d160b3d969a446ca1522bde405df009c7f9acc5a6fe936b12  omarchy-plugin/status.py
-ad88f0a0924030542f43f440d7d3e0ba62af07fb94b7b4c86d422305877d8fa9  omarchy-plugin/Panel.qml
+511bd75e75e2ba730a5691bfc6c1046c0a18ab54fcbbf5f41e06c396857077dc  omarchy-plugin/status.py
+6342c8133e85e2b9023b2126f8106c6571d6ed239136fadd6f119b655578679f  omarchy-plugin/Panel.qml
 8be84d43e8dcd6e935e0707dfbc07f65f0e9abcd08cc3bb04a53611c0dcd27c2  omarchy-plugin/WizardIcon.qml
 EOF_SHA256
   ); then
@@ -221,6 +222,38 @@ detect_lan_ip() {
     ip="$(hostname -I 2>/dev/null | awk '{print $1}' || true)"
   fi
   printf '%s' "${ip:-127.0.0.1}"
+}
+
+detect_lan_iface() {
+  if command -v ip >/dev/null 2>&1; then
+    ip route get 1.1.1.1 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="dev") {print $(i+1); exit}}' || true
+  fi
+}
+
+detect_lan_subnet() {
+  local iface="$1"
+  local subnet=""
+  if [[ -n "$iface" ]] && command -v ip >/dev/null 2>&1; then
+    subnet="$(ip -o -4 route show dev "$iface" proto kernel scope link 2>/dev/null | awk 'NR==1 {print $1}' || true)"
+  fi
+  if [[ "$subnet" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+/[0-9]+$ ]]; then
+    printf '%s' "$subnet"
+  fi
+}
+
+build_firewall_hint() {
+  local port="$1"
+  local iface="$2"
+  local subnet="$3"
+  if [[ -n "$iface" && -n "$subnet" ]]; then
+    printf 'sudo ufw allow in on %s from %s to any port %s proto tcp' "$iface" "$subnet" "$port"
+  elif [[ -n "$subnet" ]]; then
+    printf 'sudo ufw allow from %s to any port %s proto tcp' "$subnet" "$port"
+  elif [[ -n "$iface" ]]; then
+    printf 'sudo ufw allow in on %s to any port %s proto tcp' "$iface" "$port"
+  else
+    printf 'sudo ufw allow from <LAN_SUBNET> to any port %s proto tcp' "$port"
+  fi
 }
 
 detect_tailscale_ip() {
@@ -282,6 +315,7 @@ if [[ "$UNINSTALL" -eq 1 ]]; then
     omarchy plugin disable "$LEGACY_PLUGIN_ID" 2>/dev/null || true
   fi
   rm -rf "$PLUGIN_DEST" "$LEGACY_PLUGIN_DEST"
+  rm -f "$DEPLOYMENT_FILE"
   if [[ "$PURGE" -eq 1 ]]; then
     rm -rf "$CONFIG_DIR"
   fi
@@ -435,6 +469,57 @@ systemctl --user daemon-reload
 systemctl --user enable "$SERVICE_NAME" >/dev/null 2>&1
 systemctl --user restart "$SERVICE_NAME"
 
+# Record verified deployment metadata so omarchy-plugin/status.py can verify version and integrity before starting
+mkdir -p "$CONFIG_DIR"
+chmod 700 "$CONFIG_DIR" || true
+python3 - "$INSTALL_DIR" "$BRIDGE_SCRIPT" "$DEPLOYMENT_FILE" "$SERVICE_NAME" "$RELEASE_TAG" "$DEFAULT_COMMIT_SHA" "$ALLOW_MUTABLE" <<'PY'
+import hashlib, json, os, sys, time
+from pathlib import Path
+
+install_dir = Path(sys.argv[1]).resolve()
+bridge_script = Path(sys.argv[2]).resolve()
+deploy_file = Path(sys.argv[3])
+service_name = sys.argv[4]
+release_tag = sys.argv[5]
+commit_sha = sys.argv[6]
+allow_mutable = sys.argv[7] == "1"
+
+files = (
+    "manifest.json",
+    "bridge/omarchy_wizard_bridge.py",
+    "bridge/omarchy_control.py",
+    "bridge/omarchy_continuity.py",
+    "bridge/omarchy_desktop.py",
+    "bridge/omarchy_files.py",
+    "bridge/omarchy_pty.py",
+    "bridge/omarchy_sessions.py",
+)
+
+digests = {}
+for rel in files:
+    target = install_dir / rel
+    digests[rel] = hashlib.sha256(target.read_bytes()).hexdigest()
+
+manifest = json.loads((install_dir / "manifest.json").read_text(encoding="utf-8"))
+payload = {
+    "verified": not allow_mutable,
+    "version": str(manifest.get("version", "")).strip(),
+    "release_tag": release_tag,
+    "commit_sha": commit_sha,
+    "install_dir": str(install_dir),
+    "bridge_script": str(bridge_script),
+    "service_unit": service_name,
+    "verified_at": int(time.time()),
+    "digests": digests,
+}
+fd = os.open(str(deploy_file), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+try:
+    os.write(fd, (json.dumps(payload, indent=2) + "\n").encode("utf-8"))
+finally:
+    os.close(fd)
+os.chmod(deploy_file, 0o600)
+PY
+
 PING_OK=0
 for _ in $(seq 1 16); do
   if check_ping; then
@@ -505,6 +590,9 @@ fi
 
 # 4. Collect diagnostics
 LAN_IP="$(detect_lan_ip)"
+LAN_IFACE="$(detect_lan_iface)"
+LAN_SUBNET="$(detect_lan_subnet "$LAN_IFACE")"
+FIREWALL_HINT="$(build_firewall_hint "$PORT" "$LAN_IFACE" "$LAN_SUBNET")"
 TS_IP="$(detect_tailscale_ip)"
 TLS_FP="$(read_cert_fingerprint)"
 SCHEME="https"
@@ -537,7 +625,7 @@ payload = {
     "present_optional_tools": "${PRESENT_TOOLS[*]:-}".split(),
     "missing_optional_tools": "${MISSING_TOOLS[*]:-}".split(),
     "releases_url": "$RELEASES_URL",
-    "firewall_hint": f"sudo ufw allow $PORT/tcp",
+    "firewall_hint": "$FIREWALL_HINT",
 }
 print(json.dumps(payload, indent=2))
 PY
@@ -565,7 +653,10 @@ log "  1. Download and install the latest app-release.apk on Android from:"
 log "     ${RELEASES_URL}"
 log "  2. Click the OmaLink icon in your Omarchy top bar to scan the live pairing QR code."
 log "  3. Confirm the host & TLS fingerprint dialog on your phone."
-log "  4. If UFW firewall blocks LAN traffic, run: sudo ufw allow ${PORT}/tcp"
+log "  4. If UFW firewall blocks LAN traffic, scope it to your LAN: ${FIREWALL_HINT}"
+if [[ -n "$TS_IP" ]]; then
+  log "     (For Tailscale only: sudo ufw allow in on tailscale0 to any port ${PORT} proto tcp)"
+fi
 
 if [[ "${#MISSING_TOOLS[@]}" -gt 0 ]]; then
   log ""

@@ -744,7 +744,7 @@ grep '  app-release.apk$' SHA256SUMS | sha256sum -c -</pre>
 
       <div class="cols c2">
         <div class="plate"><span class="lab k">Pairing</span><h3>1-Tap QR or LAN mDNS</h3><p>Click the <strong>OmaLink</strong> wizard icon in your Omarchy top bar to view the live pairing QR code, scan it with your phone camera, or tap <strong>Scan LAN (mDNS)</strong> in Sanctum Settings.</p></div>
-        <div class="plate"><span class="lab k">Firewall (UFW)</span><h3>Allow bridge port on LAN</h3><p>If UFW is enabled on your Omarchy machine, allow port <span class="mono">7842/tcp</span> on your local network: <span class="mono">sudo ufw allow 7842/tcp</span>.</p></div>
+        <div class="plate"><span class="lab k">Firewall (UFW)</span><h3>Allow bridge port on LAN</h3><p>If UFW is enabled on your Omarchy machine, scope port <span class="mono">7842/tcp</span> to your LAN interface or subnet (for example <span class="mono">sudo ufw allow from 192.168.1.0/24 to any port 7842 proto tcp</span>, or <span class="mono">sudo ufw allow in on tailscale0 to any port 7842 proto tcp</span> for Tailscale).</p></div>
       </div>
     </div>
   </section>

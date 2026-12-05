@@ -6,9 +6,11 @@ from __future__ import annotations
 import argparse
 import base64
 import hashlib
+import hmac
 import json
 import os
 from pathlib import Path
+import shlex
 import shutil
 import socket
 import ssl
@@ -21,6 +23,19 @@ from urllib.parse import quote
 DEFAULT_PORT = 7842
 SERVICE_UNIT = "omalink-bridge.service"
 LEGACY_SERVICE_UNIT = "omarchy-wizard-bridge.service"
+DEPLOYMENT_FILE = "deployment.json"
+MAX_REPLY_STDIN_BYTES = 8192
+MAX_REPLY_TEXT_CHARS = 4096
+BRIDGE_INTEGRITY_FILES = (
+    "manifest.json",
+    "bridge/omarchy_wizard_bridge.py",
+    "bridge/omarchy_control.py",
+    "bridge/omarchy_continuity.py",
+    "bridge/omarchy_desktop.py",
+    "bridge/omarchy_files.py",
+    "bridge/omarchy_pty.py",
+    "bridge/omarchy_sessions.py",
+)
 
 
 def get_config_dir() -> Path:
@@ -124,45 +139,161 @@ def service_unit_path(name: str = SERVICE_UNIT) -> Path:
     return base / "systemd" / "user" / name
 
 
-def find_bridge_script() -> Path | None:
-    candidates = [
-        Path(__file__).resolve().parent.parent / "bridge" / "omarchy_wizard_bridge.py",
-        Path.home() / ".local" / "share" / "omalink" / "bridge" / "omarchy_wizard_bridge.py",
-        Path.home() / "Projects" / "omalink" / "bridge" / "omarchy_wizard_bridge.py",
-        Path.home() / "Projects" / "omarchy_wizard" / "bridge" / "omarchy_wizard_bridge.py",
-    ]
-    for path in candidates:
-        if path.exists():
-            return path
+def get_deployment_path() -> Path:
+    return get_config_dir() / DEPLOYMENT_FILE
+
+
+def read_plugin_version() -> str:
+    manifest_path = Path(__file__).resolve().parent.parent / "manifest.json"
+    if manifest_path.is_symlink() or not manifest_path.is_file():
+        return ""
+    try:
+        data = json.loads(manifest_path.read_text(encoding="utf-8"))
+        return str(data.get("version", "")).strip() if isinstance(data, dict) else ""
+    except Exception:
+        return ""
+
+
+def _sha256_file(path: Path) -> str:
+    if path.is_symlink() or not path.is_file():
+        return ""
+    digest = hashlib.sha256()
+    try:
+        with path.open("rb") as handle:
+            for chunk in iter(lambda: handle.read(65536), b""):
+                digest.update(chunk)
+        return digest.hexdigest()
+    except OSError:
+        return ""
+
+
+def _extract_service_bridge_script(unit_path: Path) -> Path | None:
+    if unit_path.is_symlink() or not unit_path.is_file():
+        return None
+    try:
+        lines = unit_path.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return None
+    in_service = False
+    for raw_line in lines:
+        line = raw_line.strip()
+        if not line or line.startswith("#") or line.startswith(";"):
+            continue
+        if line.startswith("[") and line.endswith("]"):
+            in_service = line == "[Service]"
+            continue
+        if in_service and line.startswith("ExecStart="):
+            exec_cmd = line.split("=", 1)[1].strip()
+            try:
+                parts = shlex.split(exec_cmd)
+            except ValueError:
+                return None
+            if len(parts) < 2:
+                return None
+            if not Path(parts[0]).name.startswith("python"):
+                return None
+            script_path = Path(parts[1])
+            if script_path.is_symlink() or not script_path.is_file():
+                return None
+            resolved = script_path.resolve()
+            if resolved.name != "omarchy_wizard_bridge.py" or resolved.parent.name != "bridge":
+                return None
+            return resolved
     return None
 
 
-def ensure_service_installed(port: int) -> bool:
-    """Create and enable omalink-bridge.service (TLS enabled by default)."""
-    unit = service_unit_path(SERVICE_UNIT)
-    if unit.exists():
-        return True
-    bridge_script = find_bridge_script()
-    if not bridge_script or not shutil.which("systemctl"):
-        return False
-    unit.parent.mkdir(parents=True, exist_ok=True)
-    unit.write_text(
-        "[Unit]\n"
-        "Description=OmaLink Companion Bridge (Android Continuity, Remote Desktop & AI Agents)\n"
-        "After=network-online.target\n\n"
-        "[Service]\n"
-        "Type=simple\n"
-        'Environment="PATH=%h/.local/share/mise/shims:%h/.local/share/mise/command-wrappers/bin:/usr/share/omarchy/bin:/usr/local/bin:/usr/bin:/bin:%h/.local/bin"\n'
-        f"ExecStart=/usr/bin/python3 {bridge_script} --host 0.0.0.0 --port {port} --tls\n"
-        "Restart=on-failure\n"
-        "RestartSec=3\n\n"
-        "[Install]\n"
-        "WantedBy=default.target\n",
-        encoding="utf-8",
-    )
-    subprocess.run(["systemctl", "--user", "daemon-reload"], check=False, timeout=5)
-    subprocess.run(["systemctl", "--user", "enable", SERVICE_UNIT], check=False, timeout=5)
-    return True
+def verify_installed_deployment() -> tuple[bool, str]:
+    """Verify that omalink-bridge.service points to an installer-verified deployment matching this plugin version."""
+    plugin_version = read_plugin_version()
+    if not plugin_version:
+        return False, "Plugin manifest version missing"
+
+    unit_path = service_unit_path(SERVICE_UNIT)
+    service_script = _extract_service_bridge_script(unit_path)
+    if service_script is None:
+        return False, "Verified bridge service not installed — run install.sh"
+
+    deploy_path = get_deployment_path()
+    if deploy_path.is_symlink() or not deploy_path.is_file():
+        return False, "Bridge deployment not verified — run install.sh"
+
+    try:
+        meta = json.loads(deploy_path.read_text(encoding="utf-8"))
+    except Exception:
+        return False, "Invalid bridge deployment metadata — re-run install.sh"
+
+    if not isinstance(meta, dict) or meta.get("verified") is not True:
+        return False, "Bridge deployment is unverified — run install.sh"
+
+    deployed_version = str(meta.get("version", "")).strip()
+    if deployed_version != plugin_version:
+        return False, f"Bridge version mismatch ({deployed_version or 'unknown'} != {plugin_version}) — re-run install.sh"
+
+    install_dir_raw = str(meta.get("install_dir", "")).strip()
+    bridge_script_raw = str(meta.get("bridge_script", "")).strip()
+    if not install_dir_raw or not bridge_script_raw:
+        return False, "Incomplete bridge deployment metadata — re-run install.sh"
+
+    install_dir = Path(install_dir_raw)
+    if install_dir.is_symlink() or not install_dir.is_dir():
+        return False, "Verified bridge directory missing — re-run install.sh"
+
+    install_root = install_dir.resolve()
+    expected_script = (install_root / "bridge" / "omarchy_wizard_bridge.py").resolve()
+    if Path(bridge_script_raw).resolve() != expected_script or service_script != expected_script:
+        return False, "Bridge service target does not match verified deployment — re-run install.sh"
+
+    digests = meta.get("digests")
+    if not isinstance(digests, dict):
+        return False, "Bridge integrity digests missing — re-run install.sh"
+
+    for rel in BRIDGE_INTEGRITY_FILES:
+        expected_digest = digests.get(rel)
+        if not isinstance(expected_digest, str) or len(expected_digest) != 64:
+            return False, f"Missing integrity digest for {rel} — re-run install.sh"
+        target = install_root / rel
+        if target.is_symlink() or not target.is_file():
+            return False, f"Missing verified bridge file {rel} — re-run install.sh"
+        try:
+            target.resolve().relative_to(install_root)
+        except ValueError:
+            return False, f"Invalid bridge file path {rel} — re-run install.sh"
+        actual_digest = _sha256_file(target)
+        if not actual_digest or not hmac.compare_digest(actual_digest, expected_digest.lower()):
+            return False, f"Bridge integrity check failed for {rel} — re-run install.sh"
+
+    try:
+        deployed_manifest = json.loads((install_root / "manifest.json").read_text(encoding="utf-8"))
+        if not isinstance(deployed_manifest, dict) or str(deployed_manifest.get("version", "")).strip() != plugin_version:
+            return False, "Deployed manifest version mismatch — re-run install.sh"
+    except Exception:
+        return False, "Could not read deployed manifest — re-run install.sh"
+
+    return True, ""
+
+
+def read_reply_text_from_stdin(stream=None, max_bytes: int = MAX_REPLY_STDIN_BYTES) -> str:
+    """Read a single bounded reply payload from stdin (JSON {"text": ...} or plain line)."""
+    buf = stream if stream is not None else sys.stdin.buffer
+    raw = buf.readline(max_bytes + 1)
+    if not raw or len(raw) > max_bytes:
+        return ""
+    decoded = raw.decode("utf-8", errors="replace").strip()
+    if not decoded:
+        return ""
+    if decoded.startswith("{"):
+        try:
+            parsed = json.loads(decoded)
+        except json.JSONDecodeError:
+            return ""
+        if not isinstance(parsed, dict) or not isinstance(parsed.get("text"), str):
+            return ""
+        text = parsed["text"].strip()
+    else:
+        text = decoded
+    if not text or len(text) > MAX_REPLY_TEXT_CHARS:
+        return ""
+    return text
 
 
 def copy_to_clipboard(text: str) -> bool:
@@ -261,9 +392,13 @@ def get_status(port: int) -> dict:
         pair_uri = _build_local_pair_uri(port, token, is_tls, tls_fp, ts_ip)
         qr_path = generate_qr_png(pair_uri)
 
+    bridge_verified, verify_error = verify_installed_deployment()
+
     # Never emit raw secret token or pairUri containing token on stdout!
     return {
         "active": active,
+        "bridgeVerified": bridge_verified,
+        "bridgeVerifyError": verify_error,
         "tls": is_tls,
         "hasToken": bool(token),
         "pairUrl": pair_url,
@@ -282,32 +417,24 @@ def get_status(port: int) -> dict:
 
 
 def toggle_bridge(state: str, port: int) -> dict:
-    bridge_script = find_bridge_script()
-
     if state == "on":
-        if shutil.which("systemctl"):
-            if service_unit_path(LEGACY_SERVICE_UNIT).exists():
-                subprocess.run(
-                    ["systemctl", "--user", "disable", "--now", LEGACY_SERVICE_UNIT],
-                    check=False,
-                    timeout=5,
-                )
-            if ensure_service_installed(port):
-                subprocess.run(["systemctl", "--user", "start", SERVICE_UNIT], check=False, timeout=5)
-            elif bridge_script:
-                subprocess.Popen(
-                    [sys.executable, str(bridge_script), "--host", "0.0.0.0", "--port", str(port), "--tls"],
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                    start_new_session=True,
-                )
-        elif bridge_script:
-            subprocess.Popen(
-                [sys.executable, str(bridge_script), "--host", "0.0.0.0", "--port", str(port), "--tls"],
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                start_new_session=True,
+        verified, reason = verify_installed_deployment()
+        if not verified:
+            snap = get_status(port)
+            snap["error"] = reason
+            return snap
+        if not shutil.which("systemctl"):
+            snap = get_status(port)
+            snap["error"] = "systemctl is required to start the verified bridge service"
+            return snap
+
+        if service_unit_path(LEGACY_SERVICE_UNIT).exists():
+            subprocess.run(
+                ["systemctl", "--user", "disable", "--now", LEGACY_SERVICE_UNIT],
+                check=False,
+                timeout=5,
             )
+        subprocess.run(["systemctl", "--user", "start", SERVICE_UNIT], check=False, timeout=5)
 
         for _ in range(12):
             snap = get_status(port)
@@ -337,7 +464,7 @@ def main() -> None:
     parser.add_argument("--target-client-id", default="")
     parser.add_argument("--target-device", default="")
     parser.add_argument("--reply-id", default="")
-    parser.add_argument("--reply-text", default="")
+    parser.add_argument("--reply-stdin", action="store_true")
     args = parser.parse_args()
 
     token = read_token()
@@ -367,13 +494,18 @@ def main() -> None:
         print(json.dumps({"action": "send_clip", "ok": bool(res and res.get("ok"))}))
         return
 
-    if args.reply_id and args.reply_text:
+    if args.reply_id or args.reply_stdin:
+        reply_id = args.reply_id.strip()
+        reply_text = read_reply_text_from_stdin() if (reply_id and args.reply_stdin) else ""
+        if not reply_id or not reply_text:
+            print(json.dumps({"action": "reply", "ok": False}))
+            return
         res, _ = _local_request(
             args.port,
             "/api/continuity/reply",
             token,
             method="POST",
-            payload={"reply_id": args.reply_id, "text": args.reply_text},
+            payload={"reply_id": reply_id, "text": reply_text},
             timeout=2.0,
         )
         print(json.dumps({"action": "reply", "ok": bool(res and res.get("ok"))}))

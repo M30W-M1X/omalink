@@ -17,6 +17,8 @@ Panel {
   readonly property string pluginDir: decodeURIComponent(String(Qt.resolvedUrl(".")).replace(/^file:\/\//, "")).replace(/\/$/, "")
 
   property bool bridgeActive: false
+  property bool bridgeVerified: false
+  property string bridgeVerifyError: ""
   property bool useTls: true
   property bool hasToken: false
   property string pairUrl: "https://127.0.0.1:7842"
@@ -71,6 +73,8 @@ Panel {
       var parsed = JSON.parse(raw)
       if (!parsed || typeof parsed !== "object") return
       bridgeActive = parsed.active === true
+      bridgeVerified = parsed.bridgeVerified === true
+      bridgeVerifyError = parsed.bridgeVerifyError ? String(parsed.bridgeVerifyError) : ""
       useTls = parsed.tls !== false
       hasToken = parsed.hasToken === true
       if (parsed.pairUrl) pairUrl = String(parsed.pairUrl)
@@ -87,6 +91,7 @@ Panel {
       phoneCharging = parsed.phoneCharging === true
       replyable = parsed.replyable || null
       recentTasks = Array.isArray(parsed.recentTasks) ? parsed.recentTasks : []
+      if (parsed.error) showFlash(String(parsed.error))
     } catch (e) {}
   }
 
@@ -98,6 +103,10 @@ Panel {
 
   function toggleBridge() {
     if (helperPath === "" || toggleProc.running) return
+    if (!bridgeActive && !bridgeVerified) {
+      showFlash(bridgeVerifyError !== "" ? bridgeVerifyError : "Run install.sh to install verified bridge")
+      return
+    }
     powerBusy = true
     var target = bridgeActive ? "off" : "on"
     toggleProc.command = ["python3", helperPath, "--port", String(bridgePort), "--toggle", target]
@@ -133,14 +142,16 @@ Panel {
   }
 
   function sendQuickReply(replyText) {
-    if (helperPath === "" || !replyable || !replyable.reply_id || replyText.trim() === "") return
-    if (copyProc.running) return
-    copyProc.command = [
+    var trimmed = replyText.trim()
+    if (helperPath === "" || !replyable || !replyable.reply_id || trimmed === "") return
+    if (replyProc.running) return
+    replyProc.pendingPayload = JSON.stringify({ text: trimmed.slice(0, 4096) })
+    replyProc.command = [
       "python3", helperPath, "--port", String(bridgePort),
       "--reply-id", String(replyable.reply_id),
-      "--reply-text", replyText.trim()
+      "--reply-stdin"
     ]
-    copyProc.running = true
+    replyProc.running = true
   }
 
   function showFlash(msg) {
@@ -193,10 +204,28 @@ Panel {
           else if (res.copied === "token") root.showFlash("Copied Pairing Token to clipboard")
           else if (res.action === "ring") root.showFlash(res.ok ? "Ringing connected phone..." : "No phone connected")
           else if (res.action === "send_clip") root.showFlash(res.ok ? "Sent desktop clipboard to phone" : "Clipboard empty or no phone connected")
-          else if (res.action === "reply") root.showFlash(res.ok ? "Reply sent to phone" : "Reply failed")
         } catch (e) {}
       }
     }
+  }
+
+  Process {
+    id: replyProc
+    property string pendingPayload: ""
+    stdinEnabled: true
+    onStarted: {
+      write(pendingPayload + "\n")
+      pendingPayload = ""
+    }
+    stdout: StdioCollector {
+      onStreamFinished: {
+        try {
+          var res = JSON.parse(text)
+          if (res.action === "reply") root.showFlash(res.ok ? "Reply sent to phone" : "Reply failed")
+        } catch (e) {}
+      }
+    }
+    onExited: pendingPayload = ""
   }
 
   BarIconButton {
@@ -266,6 +295,7 @@ Panel {
             id: powerSwitch
             checked: root.bridgeActive
             busy: root.powerBusy
+            enabled: root.bridgeActive || root.bridgeVerified
             foreground: root.foreground
             anchors.right: parent.right
             anchors.verticalCenter: parent.verticalCenter
@@ -708,14 +738,27 @@ Panel {
           }
 
           Button {
-            visible: !root.bridgeActive
-            text: root.powerBusy ? "Starting OmaLink Bridge..." : "Install & Start OmaLink Bridge"
+            visible: !root.bridgeActive && root.bridgeVerified
+            text: root.powerBusy ? "Starting OmaLink Bridge..." : "Start OmaLink Bridge"
             enabled: !root.powerBusy
             foreground: root.foreground
             fontFamily: root.fontFamily
             bordered: true
             width: parent.width
             onClicked: root.toggleBridge()
+          }
+
+          Text {
+            visible: !root.bridgeActive && !root.bridgeVerified
+            text: root.bridgeVerifyError !== ""
+              ? root.bridgeVerifyError
+              : "Run the verified OmaLink installer (install.sh) to set up the bridge service."
+            textFormat: Text.PlainText
+            color: root.dim
+            font.family: root.fontFamily
+            font.pixelSize: Style.font.caption
+            wrapMode: Text.WordWrap
+            width: parent.width
           }
 
           Row {

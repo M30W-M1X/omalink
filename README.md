@@ -83,9 +83,11 @@ No Python pip dependencies are required — the bridge runs on **Python 3.11+ st
    ```
 2. Click the **OmaLink badge** in your Omarchy top bar — it displays a live **QR code** by default (or run `./install.sh --show-pairing` in a local terminal).
 3. Scan the QR code with your phone camera (opens `omalink://pair?...`) **or** open **OmaLink** -> **Sanctum** -> **Scan LAN (mDNS)** / **Paste Pair URI**.
-4. If UFW is enabled on your host, allow the bridge port on your LAN:
+4. If UFW is enabled on your host, scope port `7842/tcp` to your LAN subnet or interface (replace `192.168.1.0/24` with your local subnet):
    ```bash
-   sudo ufw allow 7842/tcp
+   sudo ufw allow from 192.168.1.0/24 to any port 7842 proto tcp
+   # Or, if using Tailscale:
+   sudo ufw allow in on tailscale0 to any port 7842 proto tcp
    ```
 
 ---
