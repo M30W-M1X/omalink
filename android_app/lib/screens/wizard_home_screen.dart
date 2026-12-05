@@ -1,7 +1,10 @@
+import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
 
 import '../models/agent_task.dart';
 import '../services/bridge_client.dart';
+import '../services/continuity_service.dart';
 import '../theme/wizard_theme.dart';
 import '../widgets/arcane_wizard_mascot.dart';
 import '../widgets/avatar_picker_panel.dart';
@@ -33,11 +36,76 @@ class _WizardHomeScreenState extends State<WizardHomeScreen> {
   final TextEditingController _promptController = TextEditingController();
   final FocusNode _promptFocus = FocusNode();
   String? _replyConversationId;
+  bool _useWorktree = false;
+  List<Map<String, dynamic>> _atFileMatches = const [];
 
   @override
   void initState() {
     super.initState();
     _promptFocus.addListener(_onFocusChanged);
+    _promptController.addListener(_onPromptChanged);
+  }
+
+  void _onPromptChanged() {
+    final text = _promptController.text;
+    final match = RegExp(r'@([A-Za-z0-9_./-]{1,40})$').firstMatch(text);
+    if (match == null) {
+      if (_atFileMatches.isNotEmpty) {
+        setState(() => _atFileMatches = const []);
+      }
+      return;
+    }
+    final q = match.group(1) ?? '';
+    unawaited(_queryAtFiles(q));
+  }
+
+  Future<void> _queryAtFiles(String q) async {
+    final ws = widget.client.selectedWorkspace;
+    final found = await widget.client.searchWorkspaceFiles(q, root: ws.isNotEmpty ? ws : null);
+    if (mounted) {
+      setState(() => _atFileMatches = found.take(6).toList());
+    }
+  }
+
+  void _insertAtFile(String relPath) {
+    final text = _promptController.text;
+    final replaced = text.replaceFirst(RegExp(r'@[A-Za-z0-9_./-]*$'), '@$relPath ');
+    _promptController.text = replaced;
+    _promptController.selection = TextSelection.fromPosition(
+      TextPosition(offset: replaced.length),
+    );
+    setState(() => _atFileMatches = const []);
+  }
+
+  Future<void> _voiceCast() async {
+    final spoken = await ContinuityService.instance.recognizeSpeech();
+    if (!mounted || spoken == null || spoken.isEmpty) return;
+    final current = _promptController.text.trim();
+    final next = current.isEmpty ? spoken : '$current $spoken';
+    _promptController.text = next;
+    _promptController.selection = TextSelection.fromPosition(
+      TextPosition(offset: next.length),
+    );
+  }
+
+  Future<void> _snapToAgent() async {
+    final uploaded = await widget.client.snapPhotoToWorkspace();
+    if (!mounted) return;
+    if (uploaded == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Photo capture cancelled or upload failed')),
+      );
+      return;
+    }
+    final current = _promptController.text.trim();
+    final next = current.isEmpty
+        ? 'Inspect @$uploaded '
+        : '$current @$uploaded ';
+    _promptController.text = next;
+    _promptController.selection = TextSelection.fromPosition(
+      TextPosition(offset: next.length),
+    );
+    _promptFocus.requestFocus();
   }
 
   void _onFocusChanged() {
@@ -47,6 +115,7 @@ class _WizardHomeScreenState extends State<WizardHomeScreen> {
   @override
   void dispose() {
     _promptFocus.removeListener(_onFocusChanged);
+    _promptController.removeListener(_onPromptChanged);
     _promptFocus.dispose();
     _promptController.dispose();
     super.dispose();
@@ -57,9 +126,11 @@ class _WizardHomeScreenState extends State<WizardHomeScreen> {
     if (text.isEmpty) return;
     _promptFocus.unfocus();
     final convId = _replyConversationId;
+    final useWt = _useWorktree;
     _replyConversationId = null;
     _promptController.clear();
-    await widget.client.castSpell(text, conversationId: convId);
+    setState(() => _atFileMatches = const []);
+    await widget.client.castSpell(text, conversationId: convId, worktree: useWt);
   }
 
   void _openDesktop() {
@@ -706,10 +777,49 @@ class _WizardHomeScreenState extends State<WizardHomeScreen> {
               textInputAction: TextInputAction.newline,
               style: TextStyle(color: WizardColors.textPrimary),
               decoration: const InputDecoration(
-                hintText: 'Command your Omarchy AI agent...',
+                hintText: 'Command your Omarchy AI agent... (type @file to mention)',
               ),
             ),
-            const SizedBox(height: 10),
+            if (_atFileMatches.isNotEmpty) ...[
+              const SizedBox(height: 6),
+              Wrap(
+                spacing: 6,
+                runSpacing: 4,
+                children: _atFileMatches.map((m) {
+                  final rel = m['rel_path']?.toString() ?? m['name']?.toString() ?? '';
+                  return ActionChip(
+                    visualDensity: VisualDensity.compact,
+                    avatar: Icon(Icons.insert_drive_file_outlined, size: 14, color: WizardColors.cyanArcane),
+                    label: Text(rel, style: const TextStyle(fontSize: 11)),
+                    onPressed: () => _insertAtFile(rel),
+                  );
+                }).toList(),
+              ),
+            ],
+            const SizedBox(height: 8),
+            Row(
+              children: [
+                IconButton.outlined(
+                  tooltip: 'Voice-to-Agent (Whisper Cast)',
+                  onPressed: () => unawaited(_voiceCast()),
+                  icon: Icon(Icons.mic_rounded, size: 18, color: WizardColors.cyanArcane),
+                ),
+                const SizedBox(width: 6),
+                IconButton.outlined(
+                  tooltip: 'Snap Whiteboard / Bug to Agent',
+                  onPressed: () => unawaited(_snapToAgent()),
+                  icon: Icon(Icons.camera_alt_outlined, size: 18, color: WizardColors.goldStarlight),
+                ),
+                const SizedBox(width: 6),
+                FilterChip(
+                  visualDensity: VisualDensity.compact,
+                  selected: _useWorktree,
+                  label: const Text('Worktree', style: TextStyle(fontSize: 11)),
+                  onSelected: (v) => setState(() => _useWorktree = v),
+                ),
+              ],
+            ),
+            const SizedBox(height: 8),
             FilledButton.icon(
               onPressed: _cast,
               style: FilledButton.styleFrom(

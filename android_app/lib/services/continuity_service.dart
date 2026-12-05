@@ -308,6 +308,60 @@ class ContinuityService {
     } catch (_) {}
   }
 
+  Future<String?> recognizeSpeech({String prompt = 'Speak your Omarchy spell...'}) async {
+    if (!Platform.isAndroid) return null;
+    try {
+      final res = await _method.invokeMethod<String>('recognizeSpeech', {'prompt': prompt});
+      return (res != null && res.trim().isNotEmpty) ? res.trim() : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<String?> capturePhotoBase64() async {
+    if (!Platform.isAndroid) return null;
+    try {
+      final res = await _method.invokeMethod<String>('capturePhotoBase64');
+      return (res != null && res.isNotEmpty) ? res : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<void> saveSecureToken(String token) async {
+    if (!Platform.isAndroid) return;
+    try {
+      await _method.invokeMethod<bool>('saveSecureToken', {'token': token});
+    } catch (_) {}
+  }
+
+  Future<String> readSecureToken() async {
+    if (!Platform.isAndroid) return '';
+    try {
+      final res = await _method.invokeMethod<String>('readSecureToken');
+      return res?.trim() ?? '';
+    } catch (_) {
+      return '';
+    }
+  }
+
+  Future<void> setQuickTileAction(String action, String label) async {
+    if (!Platform.isAndroid) return;
+    try {
+      await _method.invokeMethod<bool>('setQuickTileAction', {
+        'action': action,
+        'label': label,
+      });
+    } catch (_) {}
+  }
+
+  Future<void> updateWidgetSummary(String subtitle) async {
+    if (!Platform.isAndroid) return;
+    try {
+      await _method.invokeMethod<bool>('updateWidgetSummary', {'subtitle': subtitle});
+    } catch (_) {}
+  }
+
   void startListening({
     required void Function(ContinuitySharePayload share) onShare,
     required void Function(ContinuityFileSharePayload fileShare) onFileShare,

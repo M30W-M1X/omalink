@@ -7,12 +7,15 @@
     android:padding="10dp">
 
     <TextView
+        android:id="@+id/txt_widget_status"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:text="OMALINK"
         android:textColor="#7DCFFF"
         android:textSize="11sp"
         android:textStyle="bold"
+        android:singleLine="true"
+        android:ellipsize="end"
         android:paddingBottom="6dp" />
 
     <LinearLayout

@@ -105,7 +105,7 @@ class WizardNotificationListenerService : NotificationListenerService() {
 
         val host = (prefs.all["flutter.wizard_host"] as? String)?.trim() ?: ""
         val port = (prefs.all["flutter.wizard_port"] as? Number)?.toInt() ?: 7842
-        val token = (prefs.all["flutter.wizard_token"] as? String)?.trim() ?: ""
+        val token = SecureTokenStore.readToken(applicationContext)
         val useTls = (prefs.all["flutter.wizard_use_tls"] as? Boolean) ?: false
         if (host.isEmpty()) return
 
@@ -227,6 +227,50 @@ class WizardNotificationListenerService : NotificationListenerService() {
             // Best-effort background relay when phone is on LAN/Tailscale
         } finally {
             conn?.disconnect()
+        }
+    }
+
+    override fun onNotificationRemoved(sbn: StatusBarNotification?) {
+        if (sbn == null) return
+        val pkg = sbn.packageName ?: return
+        val cat = sbn.notification?.category ?: ""
+        val isCall = cat == Notification.CATEGORY_CALL || CALL_PACKAGE_HINTS.contains(pkg)
+        if (!isCall) return
+
+        val prefs = applicationContext.getSharedPreferences(
+            "FlutterSharedPreferences",
+            Context.MODE_PRIVATE,
+        )
+        val demoMode = (prefs.all["flutter.wizard_demo"] as? Boolean) ?: true
+        val relayCalls = (prefs.all["flutter.wizard_relay_calls"] as? Boolean) ?: true
+        if (demoMode || !relayCalls) return
+        val host = (prefs.all["flutter.wizard_host"] as? String)?.trim() ?: ""
+        val port = (prefs.all["flutter.wizard_port"] as? Number)?.toInt() ?: 7842
+        val token = SecureTokenStore.readToken(applicationContext)
+        val useTls = (prefs.all["flutter.wizard_use_tls"] as? Boolean) ?: true
+        if (host.isEmpty() || token.isEmpty()) return
+
+        onNotificationRelayed?.invoke(mapOf("event" to "call_ended"))
+        executor.execute {
+            var conn: HttpURLConnection? = null
+            try {
+                val scheme = if (useTls) "https" else "http"
+                conn = (URL("$scheme://$host:$port/api/continuity/call-state").openConnection() as HttpURLConnection).apply {
+                    requestMethod = "POST"
+                    connectTimeout = 3000
+                    readTimeout = 3500
+                    doOutput = true
+                    setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                    setRequestProperty("Authorization", "Bearer $token")
+                }
+                OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use {
+                    it.write(JSONObject().put("call_state", "idle").toString())
+                }
+                conn.responseCode
+            } catch (_: Exception) {
+            } finally {
+                conn?.disconnect()
+            }
         }
     }
 

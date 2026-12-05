@@ -348,10 +348,19 @@ class _ContinuityScreenState extends State<ContinuityScreen>
                             child: FilledButton.tonalIcon(
                               onPressed: () => unawaited(client.pullClipboardFromOmarchy()),
                               icon: const Icon(Icons.download_rounded, size: 18),
-                              label: const Text('Pull from PC'),
+                              label: const Text('Pull Text'),
                             ),
                           ),
                         ],
+                      ),
+                      const SizedBox(height: 8),
+                      SizedBox(
+                        width: double.infinity,
+                        child: OutlinedButton.icon(
+                          onPressed: () => unawaited(client.pullClipboardImageFromOmarchy()),
+                          icon: const Icon(Icons.image_outlined, size: 18),
+                          label: const Text('Pull PNG Image Clipboard from PC'),
+                        ),
                       ),
                       if (client.desktopClipboardPreview.isNotEmpty) ...[
                         const SizedBox(height: 10),

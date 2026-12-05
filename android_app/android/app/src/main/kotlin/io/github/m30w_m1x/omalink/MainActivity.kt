@@ -1,5 +1,6 @@
 package io.github.m30w_m1x.omalink
 
+import android.app.Activity
 import android.app.KeyguardManager
 import android.app.Notification
 import android.app.NotificationChannel
@@ -11,6 +12,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
 import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
@@ -36,6 +38,7 @@ import android.os.PowerManager
 import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.provider.Settings
+import android.speech.RecognizerIntent
 import android.util.Base64
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
@@ -54,6 +57,8 @@ class MainActivity : FlutterActivity() {
         private const val ACTION_STOP_RINGING = "io.github.m30w_m1x.omalink.STOP_RINGING"
         private const val FIND_MY_PHONE_CHANNEL = "omalink_find_my_phone"
         private const val FIND_MY_PHONE_NOTIF_ID = 4249
+        private const val REQ_SPEECH_RECOGNIZE = 4401
+        private const val REQ_CAPTURE_PHOTO = 4402
         private val LAUNCHER_ALIASES = linkedMapOf(
             "classic" to "io.github.m30w_m1x.omalink.LauncherDefault",
             "anime_girl" to "io.github.m30w_m1x.omalink.LauncherAnimeGirl",
@@ -73,6 +78,8 @@ class MainActivity : FlutterActivity() {
     private var audioTrack: AudioTrack? = null
     private var sensorManager: SensorManager? = null
     private var gyroListener: SensorEventListener? = null
+    private var pendingSpeechResult: MethodChannel.Result? = null
+    private var pendingCameraResult: MethodChannel.Result? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -218,6 +225,55 @@ class MainActivity : FlutterActivity() {
                     }
                     "stopGyroPointer" -> {
                         stopGyroPointer()
+                        result.success(true)
+                    }
+                    "recognizeSpeech" -> {
+                        val prompt = call.argument<String>("prompt") ?: "Speak your Omarchy spell..."
+                        pendingSpeechResult?.success(null)
+                        pendingSpeechResult = result
+                        try {
+                            val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                                putExtra(
+                                    RecognizerIntent.EXTRA_LANGUAGE_MODEL,
+                                    RecognizerIntent.LANGUAGE_MODEL_FREE_FORM,
+                                )
+                                putExtra(RecognizerIntent.EXTRA_PROMPT, prompt)
+                            }
+                            @Suppress("DEPRECATION")
+                            startActivityForResult(intent, REQ_SPEECH_RECOGNIZE)
+                        } catch (_: Exception) {
+                            pendingSpeechResult = null
+                            result.success(null)
+                        }
+                    }
+                    "capturePhotoBase64" -> {
+                        pendingCameraResult?.success(null)
+                        pendingCameraResult = result
+                        try {
+                            val intent = Intent(MediaStore.ACTION_IMAGE_CAPTURE)
+                            @Suppress("DEPRECATION")
+                            startActivityForResult(intent, REQ_CAPTURE_PHOTO)
+                        } catch (_: Exception) {
+                            pendingCameraResult = null
+                            result.success(null)
+                        }
+                    }
+                    "saveSecureToken" -> {
+                        val tok = call.argument<String>("token") ?: ""
+                        result.success(SecureTokenStore.saveToken(applicationContext, tok))
+                    }
+                    "readSecureToken" -> {
+                        result.success(SecureTokenStore.readToken(applicationContext))
+                    }
+                    "setQuickTileAction" -> {
+                        val action = call.argument<String>("action") ?: "system.lock"
+                        val label = call.argument<String>("label") ?: "Lock Omarchy"
+                        WizardQuickTileService.saveTileConfig(applicationContext, action, label)
+                        result.success(true)
+                    }
+                    "updateWidgetSummary" -> {
+                        val subtitle = call.argument<String>("subtitle") ?: ""
+                        WizardAppWidgetProvider.updateLiveSummary(applicationContext, subtitle)
                         result.success(true)
                     }
                     else -> result.notImplemented()
@@ -759,6 +815,37 @@ class MainActivity : FlutterActivity() {
             sensorManager?.unregisterListener(listener)
         }
         gyroListener = null
+    }
+
+    @Suppress("DEPRECATION")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        if (requestCode == REQ_SPEECH_RECOGNIZE) {
+            val cb = pendingSpeechResult
+            pendingSpeechResult = null
+            if (resultCode == Activity.RESULT_OK && data != null) {
+                val matches = data.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
+                cb?.success(matches?.firstOrNull()?.trim())
+            } else {
+                cb?.success(null)
+            }
+            return
+        }
+        if (requestCode == REQ_CAPTURE_PHOTO) {
+            val cb = pendingCameraResult
+            pendingCameraResult = null
+            if (resultCode == Activity.RESULT_OK && data != null) {
+                val bmp = data.extras?.get("data") as? Bitmap
+                if (bmp != null) {
+                    val out = ByteArrayOutputStream()
+                    bmp.compress(Bitmap.CompressFormat.JPEG, 88, out)
+                    cb?.success(Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP))
+                    return
+                }
+            }
+            cb?.success(null)
+            return
+        }
+        super.onActivityResult(requestCode, resultCode, data)
     }
 
     override fun onDestroy() {

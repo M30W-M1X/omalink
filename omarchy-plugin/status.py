@@ -467,6 +467,7 @@ def main() -> None:
     parser.add_argument("--ring", action="store_true")
     parser.add_argument("--send-clip", action="store_true")
     parser.add_argument("--send-file", default="")
+    parser.add_argument("--approve-prompt", default="")
     parser.add_argument("--target-client-id", default="")
     parser.add_argument("--target-device", default="")
     parser.add_argument("--reply-id", default="")
@@ -543,6 +544,32 @@ def main() -> None:
         ok = copy_to_clipboard(cmd)
         print(json.dumps({"copied": "install_cmd" if ok else ""}))
         return
+
+    if args.approve_prompt:
+        res, _ = _local_request(
+            args.port,
+            "/api/security/challenge",
+            token,
+            method="POST",
+            payload={"title": "Omarchy Approval", "subtitle": args.approve_prompt[:160], "ttl": 30},
+            timeout=3.0,
+        )
+        nonce = str(res.get("nonce", "")).strip() if isinstance(res, dict) else ""
+        if not nonce:
+            print(json.dumps({"action": "approve", "ok": False, "status": "unavailable"}))
+            sys.exit(1)
+        deadline = time.monotonic() + 30.0
+        final_status = "expired"
+        while time.monotonic() < deadline:
+            poll, _ = _local_request(args.port, f"/api/security/challenge/{quote(nonce)}", token, timeout=2.0)
+            st = str(poll.get("status", "")).strip() if isinstance(poll, dict) else ""
+            if st in {"approved", "denied", "expired"}:
+                final_status = st
+                break
+            time.sleep(0.35)
+        approved = final_status == "approved"
+        print(json.dumps({"action": "approve", "ok": approved, "status": final_status}))
+        sys.exit(0 if approved else 1)
 
     if args.send_file:
         payload = {"path": str(Path(args.send_file).expanduser().resolve())}

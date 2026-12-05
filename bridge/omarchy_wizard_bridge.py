@@ -498,6 +498,7 @@ class OmarchyWizardBridge:
         self.tasks: dict[str, AgentTask] = {}
         self.task_order: list[str] = []
         self.ws_clients: set[WebSocketClient] = set()
+        self.security_challenges: dict[str, dict[str, Any]] = {}
         self._bg_tasks: set[asyncio.Task[None]] = set()
         self._theme_watch_task: asyncio.Task[None] | None = None
         self._mdns_proc: subprocess.Popen[bytes] | None = None
@@ -1682,6 +1683,66 @@ class OmarchyWizardBridge:
                 {"ok": True, "duration": duration, "delivered_clients": len(self.ws_clients)},
             )
             return
+
+        if method == "POST" and path == "/api/security/challenge":
+            active_clients = [c for c in list(self.ws_clients) if not c.closed]
+            if not active_clients:
+                await self._send_http_json(
+                    writer, HTTPStatus.CONFLICT, {"ok": False, "error": "No phone connected for biometric approval"}
+                )
+                return
+            now = time.monotonic()
+            for k in list(self.security_challenges):
+                if self.security_challenges[k]["expires_at"] < now:
+                    del self.security_challenges[k]
+            ttl = max(5, min(60, int(body.get("ttl", 30))))
+            nonce = secrets.token_urlsafe(16)
+            title = str(body.get("title", "Approve Omarchy Action")).strip()[:80] or "Approve Omarchy Action"
+            subtitle = str(body.get("subtitle", "Confirm with fingerprint or PIN")).strip()[:160]
+            self.security_challenges[nonce] = {
+                "nonce": nonce,
+                "title": title,
+                "subtitle": subtitle,
+                "status": "pending",
+                "expires_at": now + ttl,
+            }
+            await self.broadcast(
+                "security.challenge",
+                {"nonce": nonce, "title": title, "subtitle": subtitle, "ttl": ttl},
+            )
+            await self._send_http_json(
+                writer, HTTPStatus.CREATED, {"ok": True, "nonce": nonce, "status": "pending"}
+            )
+            return
+
+        if path.startswith("/api/security/challenge/"):
+            rest = path[len("/api/security/challenge/") :].strip("/")
+            if method == "POST" and rest.endswith("/respond"):
+                nonce = rest[: -len("/respond")].strip("/")
+                entry = self.security_challenges.get(nonce)
+                if not entry or entry["status"] != "pending" or time.monotonic() > entry["expires_at"]:
+                    if entry and time.monotonic() > entry["expires_at"]:
+                        entry["status"] = "expired"
+                    await self._send_http_json(
+                        writer, HTTPStatus.GONE, {"ok": False, "error": "Challenge expired or already resolved"}
+                    )
+                    return
+                entry["status"] = "approved" if body.get("approved") is True else "denied"
+                await self._send_http_json(
+                    writer, HTTPStatus.OK, {"ok": True, "nonce": nonce, "status": entry["status"]}
+                )
+                return
+            if method == "GET" and "/" not in rest:
+                entry = self.security_challenges.get(rest)
+                if not entry:
+                    await self._send_http_json(writer, HTTPStatus.NOT_FOUND, {"ok": False, "error": "Unknown challenge"})
+                    return
+                if entry["status"] == "pending" and time.monotonic() > entry["expires_at"]:
+                    entry["status"] = "expired"
+                await self._send_http_json(
+                    writer, HTTPStatus.OK, {"ok": True, "nonce": rest, "status": entry["status"]}
+                )
+                return
 
         if method == "POST" and path == "/api/continuity/handoff":
             res = await omarchy_continuity.handoff_to_desktop(

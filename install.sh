@@ -178,7 +178,7 @@ verify_runtime_digests() {
   if ! (
     cd "$target_dir" && sha256sum -c --status <<'EOF_SHA256'
 6023a7773f0c94787b21d147dd9d33610f58c93764eeedbf61e353f6849c0bec  manifest.json
-127fa14d966648add9f78db45e4e11492cf8b495a8162c2d7009643d1f180d41  bridge/omarchy_wizard_bridge.py
+ba8dd931efd217a6418c5e678b71c94df96d247bec560848441608aa043a6fdf  bridge/omarchy_wizard_bridge.py
 0755b1572dccdee2eb182882c33bb7e453eaf9b8393b3a1443574492ce79f1f1  bridge/omarchy_audio.py
 c400fa0dbce2e6dd7a28e08795263e49be32a46f9503932ea86b566eb411dc04  bridge/omarchy_control.py
 9f1904f5dcb999abd5bbc6f356829b1687eb1f65d7dfdc755e21dec30a805a0f  bridge/omarchy_continuity.py
@@ -186,7 +186,7 @@ c400fa0dbce2e6dd7a28e08795263e49be32a46f9503932ea86b566eb411dc04  bridge/omarchy
 bbfa20d12b3c1eab79e2356f49475f5364cddebe2478ec073308b47f9f486539  bridge/omarchy_files.py
 116a0231c0ea8edf2d19a6150b18fdb19aed83c34556e823b738b73c45bd0fca  bridge/omarchy_pty.py
 b34dc258fe9cfd08e08036e0c1e38e05b3036d4e25e5899d24196fe9de1e244f  bridge/omarchy_sessions.py
-6d421cb6cb971a5a3a528bd8302d0b3c85962b6ce1c6af8d52b5bd0134ed0ee1  omarchy-plugin/status.py
+836a3c6be27a18d417a0d7955f3b37230c8024ccb9e905ed388f235989203d0b  omarchy-plugin/status.py
 62b78c50afa129618949b616fa36bf8c258e390ff1587e1470e1f71203639f14  omarchy-plugin/Panel.qml
 8be84d43e8dcd6e935e0707dfbc07f65f0e9abcd08cc3bb04a53611c0dcd27c2  omarchy-plugin/WizardIcon.qml
 EOF_SHA256
@@ -316,7 +316,7 @@ if [[ "$UNINSTALL" -eq 1 ]]; then
     omarchy plugin disable "$LEGACY_PLUGIN_ID" 2>/dev/null || true
   fi
   rm -rf "$PLUGIN_DEST" "$LEGACY_PLUGIN_DEST"
-  rm -f "$DEPLOYMENT_FILE" "$HOME/.local/bin/omalink-send"
+  rm -f "$DEPLOYMENT_FILE" "$HOME/.local/bin/omalink-send" "$HOME/.local/bin/omalink-approve"
   if [[ "$PURGE" -eq 1 ]]; then
     rm -rf "$CONFIG_DIR"
   fi
@@ -565,6 +565,14 @@ set -euo pipefail
 exec /usr/bin/python3 "${PLUGIN_DEST}/omarchy-plugin/status.py" --port "${PORT}" --send-file "\$1"
 EOF
   chmod +x "$HOME/.local/bin/omalink-send" || true
+
+  cat > "$HOME/.local/bin/omalink-approve" <<EOF
+#!/usr/bin/env bash
+set -euo pipefail
+PROMPT="\${*:-Approve Omarchy desktop action}"
+exec /usr/bin/python3 "${PLUGIN_DEST}/omarchy-plugin/status.py" --port "${PORT}" --approve-prompt "\$PROMPT"
+EOF
+  chmod +x "$HOME/.local/bin/omalink-approve" || true
 
   if command -v omarchy >/dev/null 2>&1; then
     if omarchy plugin validate "$PLUGIN_DEST" >/dev/null 2>&1; then

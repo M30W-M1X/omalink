@@ -489,6 +489,7 @@ class BridgeClient extends ChangeNotifier {
     _syncActiveColors();
     _configureTlsOverrides();
     await _settingsStore.save(next);
+    unawaited(ContinuityService.instance.saveSecureToken(next.token));
     _lastError = null;
     if (next.demoMode) {
       await _disconnectSocket();
@@ -818,6 +819,14 @@ class BridgeClient extends ChangeNotifier {
               notifyListeners();
             }
           });
+          break;
+        case 'security.challenge':
+          final nonce = data['nonce']?.toString() ?? '';
+          final title = data['title']?.toString() ?? 'Approve Omarchy Action';
+          final subtitle = data['subtitle']?.toString() ?? 'Authenticate to confirm';
+          if (nonce.isNotEmpty) {
+            unawaited(_handleSecurityChallenge(nonce, title, subtitle));
+          }
           break;
         case 'continuity.file_offer':
           final fPath = data['path']?.toString() ?? '';
@@ -1876,6 +1885,11 @@ class BridgeClient extends ChangeNotifier {
         if (_systemState.theme.palette != null) {
           _applyDesktopThemeJson(_systemState.theme.palette!);
         }
+        final playing = _systemState.audio.player.title;
+        final summary = playing.isNotEmpty
+            ? '${_systemState.hostname} · ♪ $playing'
+            : '${_systemState.hostname} · CPU ${_systemState.cpuPercent.round()}% · RAM ${_systemState.memory.percent.round()}%';
+        unawaited(ContinuityService.instance.updateWidgetSummary(summary));
       }
     } catch (_) {}
     await refreshAgentUsage(force: forceUsage);
@@ -2439,6 +2453,93 @@ class BridgeClient extends ChangeNotifier {
       _audioStreaming = false;
       notifyListeners();
     }
+  }
+
+  Future<void> _handleSecurityChallenge(String nonce, String title, String subtitle) async {
+    final approved = await ContinuityService.instance.authenticateBiometric(
+      title: title,
+      subtitle: subtitle,
+    );
+    try {
+      await http
+          .post(
+            Uri.parse('${_settings.httpBaseUrl}/api/security/challenge/${Uri.encodeComponent(nonce)}/respond'),
+            headers: _headers,
+            body: jsonEncode({'approved': approved}),
+          )
+          .timeout(const Duration(seconds: 5));
+    } catch (_) {}
+  }
+
+  Future<String?> pullClipboardImageFromOmarchy() async {
+    if (_settings.demoMode) {
+      _continuityBanner = 'Pulled PNG clipboard image (demo)';
+      notifyListeners();
+      return 'Downloads/omalink-clip-demo.png';
+    }
+    try {
+      final resp = await http
+          .get(
+            Uri.parse('${_settings.httpBaseUrl}/api/continuity/clipboard/image'),
+            headers: _headers,
+          )
+          .timeout(const Duration(seconds: 6));
+      if (resp.statusCode == 200) {
+        final decoded = jsonDecode(resp.body) as Map<String, dynamic>;
+        final b64 = decoded['data_base64']?.toString() ?? '';
+        if (b64.isEmpty) {
+          _continuityBanner = 'No PNG image currently on Omarchy clipboard.';
+          notifyListeners();
+          return null;
+        }
+        final bytes = base64Decode(b64);
+        final ts = DateTime.now().millisecondsSinceEpoch;
+        final saved = await ContinuityService.instance.saveToDownloads(
+          'omalink-clip-$ts.png',
+          bytes,
+        );
+        _continuityBanner = saved != null
+            ? 'Saved desktop clipboard image to $saved'
+            : 'Failed to save clipboard image';
+        notifyListeners();
+        return saved;
+      }
+    } catch (_) {}
+    _continuityBanner = 'Failed to pull image clipboard from Omarchy.';
+    notifyListeners();
+    return null;
+  }
+
+  Future<String?> snapPhotoToWorkspace() async {
+    final b64 = await ContinuityService.instance.capturePhotoBase64();
+    if (b64 == null || b64.isEmpty) return null;
+    final ts = DateTime.now().millisecondsSinceEpoch;
+    final filename = 'omalink-snap-$ts.jpg';
+    final targetDir = _selectedWorkspace.isNotEmpty
+        ? _selectedWorkspace
+        : (_hostStatus.workspaces.isNotEmpty ? _hostStatus.workspaces.first : '~/Downloads');
+    if (_settings.demoMode) {
+      return '$targetDir/$filename';
+    }
+    try {
+      final resp = await http
+          .post(
+            Uri.parse('${_settings.httpBaseUrl}/api/files/upload'),
+            headers: _headers,
+            body: jsonEncode({
+              'directory': targetDir,
+              'filename': filename,
+              'data_base64': b64,
+            }),
+          )
+          .timeout(const Duration(seconds: 12));
+      if (resp.statusCode >= 200 && resp.statusCode < 300) {
+        final decoded = jsonDecode(resp.body) as Map<String, dynamic>;
+        final entry = decoded['entry'] as Map<String, dynamic>?;
+        return entry?['path']?.toString() ?? '$targetDir/$filename';
+      }
+    } catch (_) {}
+    return null;
   }
 
   Future<bool> authenticateAndUnlockDesktop() async {

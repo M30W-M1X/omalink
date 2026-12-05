@@ -20,8 +20,9 @@ class WizardQuickTileService : TileService() {
 
     override fun onStartListening() {
         super.onStartListening()
+        val (_, label) = readTileConfig(applicationContext)
         qsTile?.apply {
-            label = "Lock Omarchy"
+            this.label = label
             state = Tile.STATE_INACTIVE
             updateTile()
         }
@@ -29,12 +30,13 @@ class WizardQuickTileService : TileService() {
 
     override fun onClick() {
         super.onClick()
+        val (action, _) = readTileConfig(applicationContext)
         qsTile?.apply {
             state = Tile.STATE_ACTIVE
             updateTile()
         }
         executor.execute {
-            sendBridgeAction(applicationContext, "system.lock", emptyMap())
+            sendBridgeAction(applicationContext, action, emptyMap())
             qsTile?.apply {
                 state = Tile.STATE_INACTIVE
                 updateTile()
@@ -48,6 +50,25 @@ class WizardQuickTileService : TileService() {
     }
 
     companion object {
+        private const val TILE_PREFS = "omalink_quick_tile"
+        private const val KEY_TILE_ACTION = "action"
+        private const val KEY_TILE_LABEL = "label"
+
+        fun saveTileConfig(context: Context, action: String, label: String) {
+            context.getSharedPreferences(TILE_PREFS, Context.MODE_PRIVATE)
+                .edit()
+                .putString(KEY_TILE_ACTION, action.ifBlank { "system.lock" })
+                .putString(KEY_TILE_LABEL, label.ifBlank { "Lock Omarchy" })
+                .apply()
+        }
+
+        fun readTileConfig(context: Context): Pair<String, String> {
+            val p = context.getSharedPreferences(TILE_PREFS, Context.MODE_PRIVATE)
+            val action = p.getString(KEY_TILE_ACTION, "system.lock") ?: "system.lock"
+            val label = p.getString(KEY_TILE_LABEL, "Lock Omarchy") ?: "Lock Omarchy"
+            return Pair(action, label)
+        }
+
         private fun sha256Hex(bytes: ByteArray): String {
             val digest = MessageDigest.getInstance("SHA-256").digest(bytes)
             return digest.joinToString("") { "%02x".format(it) }
@@ -83,7 +104,7 @@ class WizardQuickTileService : TileService() {
             if (demo) return false
             val host = (prefs.all["flutter.wizard_host"] as? String)?.trim() ?: ""
             val port = (prefs.all["flutter.wizard_port"] as? Number)?.toInt() ?: 7842
-            val token = (prefs.all["flutter.wizard_token"] as? String)?.trim() ?: ""
+            val token = SecureTokenStore.readToken(context)
             val useTls = (prefs.all["flutter.wizard_use_tls"] as? Boolean) ?: true
             val tlsFp = (prefs.all["flutter.wizard_tls_fingerprint"] as? String)?.trim() ?: ""
             if (host.isEmpty() || token.isEmpty()) return false

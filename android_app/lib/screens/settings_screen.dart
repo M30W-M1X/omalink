@@ -324,6 +324,41 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         );
                       }).toList(),
                     ),
+                  const SizedBox(height: 10),
+                  Text(
+                    'QUICK SETTINGS TILE ACTION',
+                    style: TextStyle(
+                      color: WizardColors.textMuted,
+                      fontSize: 11,
+                      fontWeight: FontWeight.w700,
+                      letterSpacing: 1.0,
+                    ),
+                  ),
+                  const SizedBox(height: 6),
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 6,
+                    children: const [
+                      ('system.lock', 'Lock Omarchy'),
+                      ('system.unlock', 'Unlock Omarchy'),
+                      ('media.play_pause', 'Play / Pause'),
+                      ('audio.mic_mute_toggle', 'Mute Mic'),
+                      ('toggle.nightlight', 'Nightlight'),
+                      ('system.screenshot', 'Screenshot'),
+                    ].map((pair) {
+                      return ActionChip(
+                        visualDensity: VisualDensity.compact,
+                        label: Text(pair.$2, style: const TextStyle(fontSize: 11)),
+                        onPressed: () async {
+                          await ContinuityService.instance.setQuickTileAction(pair.$1, pair.$2);
+                          if (!context.mounted) return;
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            SnackBar(content: Text('Quick Tile set to: ${pair.$2}')),
+                          );
+                        },
+                      );
+                    }).toList(),
+                  ),
                   const SizedBox(height: 6),
                   Text(
                     'Tip: Open the Wizard icon in your Omarchy top bar → QR, and scan with your phone camera for 1-tap pairing.',

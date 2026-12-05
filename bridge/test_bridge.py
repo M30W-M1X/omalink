@@ -1353,6 +1353,39 @@ class BridgeTests(unittest.TestCase):
                     self.assertEqual(code_p, 200)
                     self.assertTrue(ports_res["ok"])
                     self.assertIsInstance(ports_res["ports"], list)
+
+                    # 6. POST /api/security/challenge -> GET -> POST /respond (single-use biometric approval)
+                    code_c, chal = await asyncio.to_thread(
+                        _http_json,
+                        f"http://127.0.0.1:{port}/api/security/challenge",
+                        "POST",
+                        tok,
+                        {"title": "Approve SSH", "subtitle": "git push origin main", "ttl": 30},
+                    )
+                    self.assertEqual(code_c, 201)
+                    nonce = chal["nonce"]
+                    self.assertEqual(phone.sent[-1]["type"], "security.challenge")
+                    self.assertEqual(phone.sent[-1]["data"]["nonce"], nonce)
+
+                    code_r, resp_r = await asyncio.to_thread(
+                        _http_json,
+                        f"http://127.0.0.1:{port}/api/security/challenge/{nonce}/respond",
+                        "POST",
+                        tok,
+                        {"approved": True},
+                    )
+                    self.assertEqual(code_r, 200)
+                    self.assertEqual(resp_r["status"], "approved")
+
+                    # Replay of same nonce must fail with 410 Gone
+                    code_replay, _ = await asyncio.to_thread(
+                        _http_json,
+                        f"http://127.0.0.1:{port}/api/security/challenge/{nonce}/respond",
+                        "POST",
+                        tok,
+                        {"approved": False},
+                    )
+                    self.assertEqual(code_replay, 410)
             finally:
                 bridge.ws_clients.clear()
                 await bridge.stop()
