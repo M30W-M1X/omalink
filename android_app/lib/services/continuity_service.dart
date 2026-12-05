@@ -331,6 +331,8 @@ class ContinuityService {
   void Function(double dx, double dy)? _gyroHandler;
   void Function(Uint8List pcmBytes)? _micPcmHandler;
   void Function(Uint8List jpegBytes)? _cameraJpegHandler;
+  void Function(Uint8List jpegBytes)? _mirrorJpegHandler;
+  void Function()? _mirrorStoppedHandler;
 
   Future<bool> openExternalUri(String url) async {
     if (!Platform.isAndroid || url.trim().isEmpty) return false;
@@ -431,6 +433,36 @@ class ContinuityService {
     } catch (_) {
       return null;
     }
+  }
+
+  Future<bool> startScreenProjection(
+    void Function(Uint8List jpegBytes) onJpegFrame, {
+    void Function()? onStopped,
+  }) async {
+    _mirrorJpegHandler = onJpegFrame;
+    _mirrorStoppedHandler = onStopped;
+    if (!Platform.isAndroid) return false;
+    try {
+      final ok = await _method.invokeMethod<bool>('startScreenProjection');
+      if (ok != true) {
+        _mirrorJpegHandler = null;
+        _mirrorStoppedHandler = null;
+      }
+      return ok ?? false;
+    } catch (_) {
+      _mirrorJpegHandler = null;
+      _mirrorStoppedHandler = null;
+      return false;
+    }
+  }
+
+  Future<void> stopScreenProjection() async {
+    _mirrorJpegHandler = null;
+    _mirrorStoppedHandler = null;
+    if (!Platform.isAndroid) return;
+    try {
+      await _method.invokeMethod<void>('stopScreenProjection');
+    } catch (_) {}
   }
 
   Future<PowerNetState> getPowerNetState() async {
@@ -609,6 +641,13 @@ class ContinuityService {
             if (rawBytes is Uint8List && rawBytes.isNotEmpty) {
               _cameraJpegHandler?.call(rawBytes);
             }
+          } else if (ev == 'mirror_jpeg') {
+            final rawBytes = map['bytes'];
+            if (rawBytes is Uint8List && rawBytes.isNotEmpty) {
+              _mirrorJpegHandler?.call(rawBytes);
+            }
+          } else if (ev == 'mirror_stopped') {
+            _mirrorStoppedHandler?.call();
           } else if (ev == 'power_net_state') {
             onPowerNetState?.call(PowerNetState.fromMap(map));
           }

@@ -11,8 +11,13 @@ import os
 from pathlib import Path
 import re
 import shutil
+import ssl
 import subprocess
+import sys
+import threading
+import time
 from typing import Any
+import urllib.request
 import uuid
 
 import omarchy_control
@@ -502,8 +507,18 @@ def detect_desktop_handoff_target_sync(explicit_url: str = "") -> dict[str, Any]
     return {"ok": True, "url": candidate[:2048], "title": win_title or candidate[:80]}
 
 
+def _has_gtk4_viewer() -> bool:
+    try:
+        import gi  # type: ignore[import-not-found]
+        gi.require_version("Gtk", "4.0")
+        gi.require_version("Gdk", "4.0")
+        return True
+    except Exception:
+        return False
+
+
 def launch_phone_mirror_window_sync(viewer_url: str, phone_ip: str = "") -> dict[str, Any]:
-    """Launch scrcpy if available, otherwise open the live OmaLink Phone Mirror viewer window."""
+    """Launch scrcpy if ADB is attached, else open OmaLink's native GTK4 Wayland Phone Mirror viewer."""
     env = resolve_session_env()
     path_str = env.get("PATH", "")
     scrcpy_bin = shutil.which("scrcpy", path=path_str)
@@ -519,6 +534,20 @@ def launch_phone_mirror_window_sync(viewer_url: str, phone_ip: str = "") -> dict
                 return {"ok": True, "mode": "scrcpy", "message": "Launched scrcpy Phone Mirror"}
         except Exception:
             pass
+
+    # Prefer native GTK4 Wayland viewer verified against cert.pem (avoids browser self-signed TLS block & URL bar)
+    if _has_gtk4_viewer() and "/phone-mirror" in viewer_url:
+        frame_url = viewer_url.replace("/phone-mirror?", "/phone-mirror/frame.jpg?", 1)
+        cfg_dir = Path(os.environ.get("XDG_CONFIG_HOME") or (Path.home() / ".config")) / "omalink"
+        cert_file = cfg_dir / "cert.pem"
+        dev_name = str(get_phone_device_state().get("name") or "Phone").strip() or "Phone"
+        viewer_env = dict(env)
+        viewer_env["OMALINK_MIRROR_FRAME_URL"] = frame_url
+        viewer_env["OMALINK_MIRROR_CERT"] = str(cert_file) if cert_file.is_file() else ""
+        viewer_env["OMALINK_MIRROR_DEVICE"] = dev_name
+        if _spawn_detached([sys.executable, str(Path(__file__).resolve()), "--gtk-mirror-viewer"], viewer_env):
+            return {"ok": True, "mode": "gtk4", "message": f"Opened native Wayland Phone Mirror ({dev_name})"}
+
     for bin_name in ("omarchy-launch-webapp", "xdg-open"):
         resolved = shutil.which(bin_name, path=path_str)
         if resolved:
@@ -877,3 +906,104 @@ async def read_continuity_state(redact_secret: str = "") -> dict[str, Any]:
         "recent_notifications": list(_RECENT_NOTIFICATIONS[:20]),
         "recent_handoffs": list(_RECENT_HANDOFFS[:20]),
     }
+
+
+def _run_gtk_mirror_viewer() -> int:
+    """Native GTK4 Wayland Phone Mirror window verifying loopback TLS via cert.pem."""
+    frame_url = os.environ.get("OMALINK_MIRROR_FRAME_URL", "").strip()
+    cert_path = os.environ.get("OMALINK_MIRROR_CERT", "").strip()
+    dev_name = os.environ.get("OMALINK_MIRROR_DEVICE", "Phone").strip() or "Phone"
+    if not frame_url.startswith(("https://127.0.0.1:", "http://127.0.0.1:", "https://[::1]:", "http://[::1]:")):
+        return 2
+
+    import gi  # type: ignore[import-not-found]
+    gi.require_version("Gtk", "4.0")
+    gi.require_version("Gdk", "4.0")
+    from gi.repository import Gdk, GLib, Gtk  # type: ignore[import-not-found]
+
+    ssl_ctx: ssl.SSLContext | None = None
+    if frame_url.startswith("https://"):
+        if not cert_path or not Path(cert_path).is_file():
+            return 3
+        ssl_ctx = ssl.create_default_context(cafile=cert_path)
+        ssl_ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+
+    stop_flag = threading.Event()
+    app = Gtk.Application(application_id="io.github.m30w_m1x.omalink.mirror")
+
+    def on_activate(gtk_app: Any) -> None:
+        css = Gtk.CssProvider()
+        css.load_from_data(
+            b"window { background-color: #0d0f18; color: #c0caf5; }"
+            b".hint { color: #9aa5ce; font-family: monospace; font-size: 13px; padding: 24px; }"
+        )
+        display = Gdk.Display.get_default()
+        if display is not None:
+            Gtk.StyleContext.add_provider_for_display(
+                display, css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION
+            )
+
+        win = Gtk.ApplicationWindow(application=gtk_app)
+        win.set_title(f"OmaLink · {dev_name}")
+        win.set_default_size(390, 820)
+
+        stack = Gtk.Overlay()
+        picture = Gtk.Picture()
+        picture.set_can_shrink(True)
+        picture.set_content_fit(Gtk.ContentFit.CONTAIN)
+        picture.set_hexpand(True)
+        picture.set_vexpand(True)
+        stack.set_child(picture)
+
+        hint = Gtk.Label(
+            label=f"Waiting for {dev_name} screen stream…\n\nTap 'Start Mirroring' on your phone\n(or tap 'Mirror Phone to PC' in Continuity)"
+        )
+        hint.set_justify(Gtk.Justification.CENTER)
+        hint.add_css_class("hint")
+        hint.set_valign(Gtk.Align.CENTER)
+        hint.set_halign(Gtk.Align.CENTER)
+        stack.add_overlay(hint)
+
+        win.set_child(stack)
+        win.connect("close-request", lambda *_: (stop_flag.set(), False)[1])
+        win.present()
+
+        def apply_jpeg(raw_jpeg: bytes) -> bool:
+            try:
+                tex = Gdk.Texture.new_from_bytes(GLib.Bytes.new(raw_jpeg))
+                picture.set_paintable(tex)
+                if hint.get_visible():
+                    hint.set_visible(False)
+            except Exception:
+                pass
+            return False
+
+        def poll_frames() -> None:
+            last_len = -1
+            last_head = b""
+            while not stop_flag.is_set():
+                try:
+                    sep = "&" if "?" in frame_url else "?"
+                    req_url = f"{frame_url}{sep}t={int(time.time() * 1000)}"
+                    with urllib.request.urlopen(req_url, context=ssl_ctx, timeout=2.0) as resp:
+                        if resp.status == 200:
+                            data = resp.read()
+                            if data.startswith(b"\xff\xd8\xff") and (
+                                len(data) != last_len or data[:64] != last_head
+                            ):
+                                last_len = len(data)
+                                last_head = data[:64]
+                                GLib.idle_add(apply_jpeg, data)
+                except Exception:
+                    pass
+                stop_flag.wait(0.18)
+
+        threading.Thread(target=poll_frames, name="omalink-gtk-mirror", daemon=True).start()
+
+    app.connect("activate", on_activate)
+    return int(app.run([]))
+
+
+if __name__ == "__main__":
+    if len(sys.argv) >= 2 and sys.argv[1] == "--gtk-mirror-viewer":
+        raise SystemExit(_run_gtk_mirror_viewer())

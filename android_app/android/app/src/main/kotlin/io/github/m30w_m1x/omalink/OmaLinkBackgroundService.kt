@@ -26,13 +26,18 @@ class OmaLinkBackgroundService : Service() {
         const val ACTION_START = "io.github.m30w_m1x.omalink.ACTION_BG_START"
         const val ACTION_STOP = "io.github.m30w_m1x.omalink.ACTION_BG_STOP"
         const val EXTRA_SUBTITLE = "subtitle"
+        const val EXTRA_MEDIA_PROJECTION = "media_projection"
 
-        fun start(context: Context, subtitle: String? = null) {
+        @Volatile
+        var onMediaProjectionServiceReady: (() -> Unit)? = null
+
+        fun start(context: Context, subtitle: String? = null, mediaProjection: Boolean = false) {
             val intent = Intent(context, OmaLinkBackgroundService::class.java).apply {
                 action = ACTION_START
                 if (!subtitle.isNullOrBlank()) {
                     putExtra(EXTRA_SUBTITLE, subtitle)
                 }
+                putExtra(EXTRA_MEDIA_PROJECTION, mediaProjection)
             }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 context.startForegroundService(intent)
@@ -65,15 +70,29 @@ class OmaLinkBackgroundService : Service() {
             ?.takeIf { it.isNotBlank() }
             ?: "Connected to Omarchy • Listening for agent alerts & Continuity"
 
+        val wantProjection = intent?.getBooleanExtra(EXTRA_MEDIA_PROJECTION, false) == true
         val notification = buildNotification(subtitle)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            val fgType = if (wantProjection) {
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE or
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
+            } else {
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+            }
+            startForeground(NOTIFICATION_ID, notification, fgType)
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && wantProjection) {
             startForeground(
                 NOTIFICATION_ID,
                 notification,
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE,
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION,
             )
         } else {
             startForeground(NOTIFICATION_ID, notification)
+        }
+        if (wantProjection) {
+            val cb = onMediaProjectionServiceReady
+            onMediaProjectionServiceReady = null
+            cb?.invoke()
         }
         return START_STICKY
     }

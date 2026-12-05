@@ -1,6 +1,6 @@
 # Maintainer: M30W-M1X <https://github.com/M30W-M1X/omalink>
 pkgname=omalink
-pkgver=3.9.0
+pkgver=3.9.1
 pkgrel=1
 pkgdesc="Android Continuity, Remote Desktop, Trackpad, OS Control, and Live AI Agent companion for Omarchy Linux"
 arch=('any')

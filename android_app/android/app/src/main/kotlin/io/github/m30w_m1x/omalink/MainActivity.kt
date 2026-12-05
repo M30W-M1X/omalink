@@ -16,6 +16,7 @@ import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.ImageFormat
+import android.graphics.PixelFormat
 import android.graphics.Rect
 import android.graphics.YuvImage
 import android.hardware.Sensor
@@ -28,6 +29,8 @@ import android.hardware.camera2.CameraCaptureSession
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraDevice
 import android.hardware.camera2.CameraManager
+import android.hardware.display.DisplayManager
+import android.hardware.display.VirtualDisplay
 import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioRecord
@@ -37,6 +40,8 @@ import android.media.ImageReader
 import android.media.MediaPlayer
 import android.media.MediaRecorder
 import android.media.RingtoneManager
+import android.media.projection.MediaProjection
+import android.media.projection.MediaProjectionManager
 import android.net.ConnectivityManager
 import android.net.LinkProperties
 import android.net.Network
@@ -62,6 +67,9 @@ import android.system.Os
 import android.telecom.TelecomManager
 import android.util.Base64
 import android.view.PixelCopy
+import android.view.SurfaceView
+import android.view.View
+import android.view.ViewGroup
 import com.google.zxing.integration.android.IntentIntegrator
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
@@ -88,6 +96,7 @@ class MainActivity : FlutterActivity() {
         private const val REQ_PERM_AUDIO = 4404
         private const val REQ_PERM_CAMERA = 4405
         private const val REQ_PERM_CALL = 4406
+        private const val REQ_SCREEN_PROJECTION = 4407
         private val ALLOWED_EXTERNAL_SCHEMES = setOf("https", "http", "spotify", "mailto", "tel")
         private val LAUNCHER_ALIASES = linkedMapOf(
             "classic" to "io.github.m30w_m1x.omalink.LauncherDefault",
@@ -112,6 +121,12 @@ class MainActivity : FlutterActivity() {
     private var pendingCameraResult: MethodChannel.Result? = null
     private var pendingDocResult: MethodChannel.Result? = null
     private var pendingQrResult: MethodChannel.Result? = null
+    private var pendingProjectionResult: MethodChannel.Result? = null
+    private var mediaProjection: MediaProjection? = null
+    private var projectionDisplay: VirtualDisplay? = null
+    private var projectionReader: ImageReader? = null
+    private var projectionThread: HandlerThread? = null
+    private var lastProjectionFrameMs: Long = 0L
     @Volatile
     private var micCaptureRunning = false
     private var micThread: Thread? = null
@@ -384,6 +399,13 @@ class MainActivity : FlutterActivity() {
                         captureWindowJpegBytes { bytes ->
                             mainHandler.post { result.success(bytes) }
                         }
+                    }
+                    "startScreenProjection" -> {
+                        requestScreenProjection(result)
+                    }
+                    "stopScreenProjection" -> {
+                        stopScreenProjectionCapture(notifyStopped = false)
+                        result.success(true)
                     }
                     "getPowerNetState" -> {
                         result.success(readPowerNetState("poll"))
@@ -1021,6 +1043,20 @@ class MainActivity : FlutterActivity() {
         cameraHandler = null
     }
 
+    private fun findFirstSurfaceView(root: View?): SurfaceView? {
+        if (root == null) return null
+        if (root is SurfaceView && root.width > 0 && root.height > 0 && root.holder.surface.isValid) {
+            return root
+        }
+        if (root is ViewGroup) {
+            for (i in 0 until root.childCount) {
+                val found = findFirstSurfaceView(root.getChildAt(i))
+                if (found != null) return found
+            }
+        }
+        return null
+    }
+
     private fun captureWindowJpegBytes(onComplete: (ByteArray?) -> Unit) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
             onComplete(null)
@@ -1032,8 +1068,9 @@ class MainActivity : FlutterActivity() {
                 return
             }
             val decor = win.decorView
-            val srcW = decor.width
-            val srcH = decor.height
+            val flutterSurface = findFirstSurfaceView(decor)
+            val srcW = flutterSurface?.width ?: decor.width
+            val srcH = flutterSurface?.height ?: decor.height
             if (srcW <= 0 || srcH <= 0) {
                 onComplete(null)
                 return
@@ -1042,26 +1079,160 @@ class MainActivity : FlutterActivity() {
             val dstW = (srcW * scale).toInt().coerceAtLeast(160)
             val dstH = (srcH * scale).toInt().coerceAtLeast(160)
             val bmp = Bitmap.createBitmap(dstW, dstH, Bitmap.Config.ARGB_8888)
-            PixelCopy.request(
-                win,
-                bmp,
-                { copyResult ->
-                    if (copyResult == PixelCopy.SUCCESS) {
-                        ioExecutor.execute {
-                            val out = ByteArrayOutputStream()
-                            bmp.compress(Bitmap.CompressFormat.JPEG, 72, out)
-                            bmp.recycle()
-                            onComplete(out.toByteArray())
-                        }
-                    } else {
+            val copyCallback = PixelCopy.OnPixelCopyFinishedListener { copyResult ->
+                if (copyResult == PixelCopy.SUCCESS) {
+                    ioExecutor.execute {
+                        val out = ByteArrayOutputStream()
+                        bmp.compress(Bitmap.CompressFormat.JPEG, 74, out)
                         bmp.recycle()
-                        onComplete(null)
+                        onComplete(out.toByteArray())
                     }
-                },
-                mainHandler,
-            )
+                } else {
+                    bmp.recycle()
+                    onComplete(null)
+                }
+            }
+            // Prefer FlutterSurfaceView so Impeller/Vulkan surface content is captured instead of empty DecorView
+            if (flutterSurface != null) {
+                PixelCopy.request(flutterSurface, bmp, copyCallback, mainHandler)
+            } else {
+                PixelCopy.request(win, bmp, copyCallback, mainHandler)
+            }
         } catch (_: Exception) {
             onComplete(null)
+        }
+    }
+
+    private fun requestScreenProjection(result: MethodChannel.Result) {
+        stopScreenProjectionCapture(notifyStopped = false)
+        val mpm = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as? MediaProjectionManager
+        if (mpm == null) {
+            result.success(false)
+            return
+        }
+        pendingProjectionResult?.success(false)
+        pendingProjectionResult = result
+        try {
+            @Suppress("DEPRECATION")
+            startActivityForResult(mpm.createScreenCaptureIntent(), REQ_SCREEN_PROJECTION)
+        } catch (_: Exception) {
+            pendingProjectionResult = null
+            result.success(false)
+        }
+    }
+
+    private fun startMediaProjectionPipeline(resultCode: Int, data: Intent): Boolean {
+        return try {
+            val mpm = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as? MediaProjectionManager
+                ?: return false
+            val mp = mpm.getMediaProjection(resultCode, data) ?: return false
+            mediaProjection = mp
+
+            val ht = HandlerThread("omalink-screen-proj").apply { start() }
+            val ph = Handler(ht.looper)
+            projectionThread = ht
+
+            // Mandatory on Android 14+ (API 34+) BEFORE createVirtualDisplay!
+            mp.registerCallback(
+                object : MediaProjection.Callback() {
+                    override fun onStop() {
+                        mainHandler.post {
+                            stopScreenProjectionCapture(notifyStopped = true)
+                        }
+                    }
+                },
+                ph,
+            )
+
+            val dm = resources.displayMetrics
+            val rawW = dm.widthPixels.coerceAtLeast(360)
+            val rawH = dm.heightPixels.coerceAtLeast(640)
+            val scale = (540.0 / rawW).coerceAtMost(1.0)
+            val dstW = ((rawW * scale).toInt() and 0xFFFE).coerceAtLeast(240)
+            val dstH = ((rawH * scale).toInt() and 0xFFFE).coerceAtLeast(360)
+            val density = dm.densityDpi.coerceAtLeast(160)
+
+            val reader = ImageReader.newInstance(dstW, dstH, PixelFormat.RGBA_8888, 2)
+            projectionReader = reader
+            reader.setOnImageAvailableListener({ ir ->
+                val img = ir.acquireLatestImage() ?: return@setOnImageAvailableListener
+                try {
+                    val now = System.currentTimeMillis()
+                    if (now - lastProjectionFrameMs < 185L) return@setOnImageAvailableListener
+                    lastProjectionFrameMs = now
+                    val plane = img.planes.firstOrNull() ?: return@setOnImageAvailableListener
+                    val buf = plane.buffer
+                    val pixelStride = plane.pixelStride
+                    val rowStride = plane.rowStride
+                    val rowPadding = rowStride - pixelStride * dstW
+                    val paddedWidth = dstW + (if (pixelStride > 0) rowPadding / pixelStride else 0)
+                    val fullBmp = Bitmap.createBitmap(paddedWidth.coerceAtLeast(dstW), dstH, Bitmap.Config.ARGB_8888)
+                    buf.rewind()
+                    fullBmp.copyPixelsFromBuffer(buf)
+                    val cropped = if (paddedWidth > dstW) {
+                        Bitmap.createBitmap(fullBmp, 0, 0, dstW, dstH).also { fullBmp.recycle() }
+                    } else {
+                        fullBmp
+                    }
+                    val out = ByteArrayOutputStream()
+                    cropped.compress(Bitmap.CompressFormat.JPEG, 74, out)
+                    cropped.recycle()
+                    val jpeg = out.toByteArray()
+                    if (jpeg.isNotEmpty()) {
+                        mainHandler.post {
+                            eventSink?.success(
+                                mapOf(
+                                    "event" to "mirror_jpeg",
+                                    "bytes" to jpeg,
+                                ),
+                            )
+                        }
+                    }
+                } catch (_: Exception) {
+                } finally {
+                    img.close()
+                }
+            }, ph)
+
+            projectionDisplay = mp.createVirtualDisplay(
+                "OmaLinkPhoneMirror",
+                dstW,
+                dstH,
+                density,
+                DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
+                reader.surface,
+                null,
+                ph,
+            )
+            true
+        } catch (_: Exception) {
+            stopScreenProjectionCapture(notifyStopped = false)
+            false
+        }
+    }
+
+    private fun stopScreenProjectionCapture(notifyStopped: Boolean) {
+        OmaLinkBackgroundService.onMediaProjectionServiceReady = null
+        try {
+            projectionDisplay?.release()
+        } catch (_: Exception) {}
+        projectionDisplay = null
+        try {
+            projectionReader?.close()
+        } catch (_: Exception) {}
+        projectionReader = null
+        try {
+            mediaProjection?.stop()
+        } catch (_: Exception) {}
+        mediaProjection = null
+        try {
+            projectionThread?.quitSafely()
+        } catch (_: Exception) {}
+        projectionThread = null
+        if (notifyStopped) {
+            mainHandler.post {
+                eventSink?.success(mapOf("event" to "mirror_stopped"))
+            }
         }
     }
 
@@ -1606,11 +1777,32 @@ class MainActivity : FlutterActivity() {
             cb?.success(null)
             return
         }
+        if (requestCode == REQ_SCREEN_PROJECTION) {
+            val cb = pendingProjectionResult
+            pendingProjectionResult = null
+            if (resultCode == Activity.RESULT_OK && data != null) {
+                OmaLinkBackgroundService.onMediaProjectionServiceReady = {
+                    mainHandler.post {
+                        val ok = startMediaProjectionPipeline(resultCode, data)
+                        cb?.success(ok)
+                    }
+                }
+                OmaLinkBackgroundService.start(
+                    applicationContext,
+                    subtitle = "Mirroring phone screen to Omarchy desktop",
+                    mediaProjection = true,
+                )
+            } else {
+                cb?.success(false)
+            }
+            return
+        }
         super.onActivityResult(requestCode, resultCode, data)
     }
 
     override fun onDestroy() {
         stopPowerAndNetworkMonitor()
+        stopScreenProjectionCapture(notifyStopped = false)
         stopRinging()
         stopDesktopAudioTrack()
         stopMicCapture()

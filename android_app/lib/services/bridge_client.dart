@@ -733,7 +733,8 @@ class BridgeClient extends ChangeNotifier {
       // Never poll timers in the background — rely strictly on push WebSocket + OS Broadcasts!
       _batteryTimer?.cancel();
       _vitalsTimer?.cancel();
-      if (_phoneMirrorStreaming) {
+      // Keep full-OS MediaProjection alive across apps; only stop fallback window-only capture!
+      if (_phoneMirrorStreaming && !_fullScreenProjectionActive) {
         unawaited(stopPhoneMirrorStream());
       }
     } else if (!_settings.demoMode) {
@@ -3273,6 +3274,7 @@ class BridgeClient extends ChangeNotifier {
   Timer? _phoneMirrorTimer;
   bool _phoneMirrorStreaming = false;
   bool get phoneMirrorStreaming => _phoneMirrorStreaming;
+  bool _fullScreenProjectionActive = false;
   bool _mirrorCaptureInFlight = false;
 
   Future<bool> togglePhoneMirrorStream() async {
@@ -3299,8 +3301,30 @@ class BridgeClient extends ChangeNotifier {
       _phoneMirrorWs = ws;
       _phoneMirrorStreaming = true;
       ws.done.then((_) => unawaited(stopPhoneMirrorStream()));
+      notifyListeners();
+
+      // Prefer true full-OS Android MediaProjection so Home screen & all apps mirror cleanly!
+      final projected = await ContinuityService.instance.startScreenProjection(
+        (jpeg) {
+          if (_phoneMirrorWs != null && _phoneMirrorWs!.readyState == WebSocket.open) {
+            try {
+              _phoneMirrorWs!.add(jpeg);
+            } catch (_) {}
+          }
+        },
+        onStopped: () => unawaited(stopPhoneMirrorStream()),
+      );
+      if (projected) {
+        _fullScreenProjectionActive = true;
+        _continuityBanner = 'Full-screen Phone Mirror live on Omarchy!';
+        notifyListeners();
+        return true;
+      }
+
+      // Fallback: mirror OmaLink's FlutterSurfaceView directly if MediaProjection was declined
+      _fullScreenProjectionActive = false;
       _phoneMirrorTimer?.cancel();
-      _phoneMirrorTimer = Timer.periodic(const Duration(milliseconds: 260), (_) async {
+      _phoneMirrorTimer = Timer.periodic(const Duration(milliseconds: 240), (_) async {
         if (_mirrorCaptureInFlight ||
             !_phoneMirrorStreaming ||
             _phoneMirrorWs == null ||
@@ -3332,6 +3356,8 @@ class BridgeClient extends ChangeNotifier {
   Future<void> stopPhoneMirrorStream() async {
     _phoneMirrorTimer?.cancel();
     _phoneMirrorTimer = null;
+    _fullScreenProjectionActive = false;
+    await ContinuityService.instance.stopScreenProjection();
     try {
       await _phoneMirrorWs?.close();
     } catch (_) {}
