@@ -1,21 +1,21 @@
 #!/usr/bin/env bash
 # OmaLink installer for humans and AI coding agents running inside Omarchy Linux.
-# Defaults to an immutable 40-char commit SHA (v3.9.0), verifies runtime file SHA-256 digests,
+# Defaults to an immutable 40-char commit SHA (v3.9.1), verifies runtime file SHA-256 digests,
 # and enables TLS 1.2+ encryption with SHA-256 certificate pinning.
 #
 # Recommended usage (download from release with SHA256SUMS, verify digest, then run):
-#   curl -fsSLO https://github.com/M30W-M1X/omalink/releases/download/v3.9.0/install.sh && \
-#   curl -fsSLO https://github.com/M30W-M1X/omalink/releases/download/v3.9.0/SHA256SUMS && \
+#   curl -fsSLO https://github.com/M30W-M1X/omalink/releases/download/v3.9.1/install.sh && \
+#   curl -fsSLO https://github.com/M30W-M1X/omalink/releases/download/v3.9.1/SHA256SUMS && \
 #   grep '  install.sh$' SHA256SUMS | sha256sum -c - && \
-#   bash install.sh --ref 76bf420c08bd484629761377a06a50d58b33d309
+#   bash install.sh --ref 6fcad5cb4c6fe6dd89a76b320bd8e61bf74d6c50
 #
 # Or from a local checkout (such as `omarchy plugin add`):
 #   ./install.sh --json
 #   ./install.sh --check --json
 set -euo pipefail
 
-RELEASE_TAG="v3.9.0"
-DEFAULT_COMMIT_SHA="76bf420c08bd484629761377a06a50d58b33d309"
+RELEASE_TAG="v3.9.1"
+DEFAULT_COMMIT_SHA="6fcad5cb4c6fe6dd89a76b320bd8e61bf74d6c50"
 DEFAULT_REF="$DEFAULT_COMMIT_SHA"
 REPO_URL="${OMALINK_REPO:-https://github.com/M30W-M1X/omalink.git}"
 RELEASES_URL="https://github.com/M30W-M1X/omalink/releases/tag/${RELEASE_TAG}"
@@ -54,9 +54,9 @@ Install, verify, or uninstall the OmaLink companion bridge service and Omarchy t
 Options:
   --dir PATH           Repository/install directory (auto-detected if run from repo;
                        otherwise defaults to ~/.local/share/omalink)
-  --ref COMMIT_SHA     Immutable 40-char commit SHA (or verified release tag v3.9.0)
+  --ref COMMIT_SHA     Immutable 40-char commit SHA (or verified release tag v3.9.1)
                        to install when cloning remotely
-                       (default: 76bf420c08bd484629761377a06a50d58b33d309)
+                       (default: 6fcad5cb4c6fe6dd89a76b320bd8e61bf74d6c50)
   --allow-mutable      Explicitly allow a mutable git ref or locally modified files (not recommended)
   --port PORT          Bridge listen port (default: 7842)
   --tls                Enable self-signed TLS encryption on the bridge service (default)
@@ -181,11 +181,11 @@ verify_runtime_digests() {
   command -v sha256sum >/dev/null 2>&1 || die "sha256sum is required to verify runtime artifact integrity."
   if ! (
     cd "$target_dir" && sha256sum -c --status <<'EOF_SHA256'
-01d3d251d0e20ba52567e665c01b2c84403bd3767a7fca4852edd1c84e3b1e28  manifest.json
+b6d4dcc8c6ae862e44b1f70f87eae754ae3fdfad2c2b1ee404382a59b5721094  manifest.json
 707d81d36d0ac0e37023b06092b0b00351180716a02071f90a9e2714c6e22a5e  bridge/omarchy_wizard_bridge.py
 2dc22d89890b43da4abcfb2785691d8f99a7f602913887b29aba9c7dbdbb5111  bridge/omarchy_audio.py
 fbd389b16f5eb954d39f7d4d75829979e1665dc163513c00d60948d501cef0ee  bridge/omarchy_control.py
-455eb9f8eee985cd858936bec8f206a04913f4ae51dfae87c37f02812bb1fef7  bridge/omarchy_continuity.py
+e33e1f5f51b56e3e9fb59f2b3715abd9950b9b0d7c9975274c699fc30fdca2f4  bridge/omarchy_continuity.py
 45eeaef6731f1718982994804b48763de8a3ba770510f1a554f558ddbce218cb  bridge/omarchy_desktop.py
 43c692c00d1b3d24e3cace61659838c55c634779d63abcec677035d463e9373c  bridge/omarchy_files.py
 b50d7d9c558d65241116aa0dcceb3a5875e81d86ca80c1b03c6da61a87928db1  bridge/omarchy_pty.py

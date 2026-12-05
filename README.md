@@ -4,7 +4,7 @@
 
 > **Website & Docs:** [m30w-m1x.github.io/omalink](https://m30w-m1x.github.io/omalink/) &middot; **Android Privacy Policy:** [m30w-m1x.github.io/omalink/privacy.html](https://m30w-m1x.github.io/omalink/privacy.html) &middot; **Auto-Updates:** Track releases in [Obtainium](https://obtainium.imranr.dev/) (`https://github.com/M30W-M1X/omalink`)
 >
-> **Latest Android APK (`v3.9.0`):** Download `app-release.apk` and `SHA256SUMS` from [GitHub Release v3.9.0](https://github.com/M30W-M1X/omalink/releases/tag/v3.9.0) and verify with `grep '  app-release.apk$' SHA256SUMS | sha256sum -c -`.
+> **Latest Android APK (`v3.9.1`):** Download `app-release.apk` and `SHA256SUMS` from [GitHub Release v3.9.1](https://github.com/M30W-M1X/omalink/releases/tag/v3.9.1) and verify with `grep '  app-release.apk$' SHA256SUMS | sha256sum -c -`.
 
 ---
 
@@ -53,20 +53,20 @@ See [AGENT_INSTALL.md](AGENT_INSTALL.md) for the full deterministic AI agent run
 
 ### Option 3 — Digest-Verified & Commit-Pinned Release Installer
 
-Download `install.sh` and `SHA256SUMS` for `v3.9.0`, verify the exact `install.sh` artifact against its published SHA-256 digest, inspect it, and run it pinned to the immutable 40-character commit SHA (`76bf420c08bd484629761377a06a50d58b33d309`):
+Download `install.sh` and `SHA256SUMS` for `v3.9.1`, verify the exact `install.sh` artifact against its published SHA-256 digest, inspect it, and run it pinned to the immutable 40-character commit SHA (`6fcad5cb4c6fe6dd89a76b320bd8e61bf74d6c50`):
 
 ```bash
-curl -fsSLO https://github.com/M30W-M1X/omalink/releases/download/v3.9.0/install.sh && \
-curl -fsSLO https://github.com/M30W-M1X/omalink/releases/download/v3.9.0/SHA256SUMS && \
-echo "14aeae983eefd01af68ba38cfb5a2f6eb271f6b9db519b9805b0c6dbe5fae695  install.sh" | sha256sum -c - && \
+curl -fsSLO https://github.com/M30W-M1X/omalink/releases/download/v3.9.1/install.sh && \
+curl -fsSLO https://github.com/M30W-M1X/omalink/releases/download/v3.9.1/SHA256SUMS && \
+echo "bafc0d3a7e8866bc82f7fd6cff68172201e06bff915011868fca011c3a86378a  install.sh" | sha256sum -c - && \
 grep '  install.sh$' SHA256SUMS | sha256sum -c - && \
-bash install.sh --ref 76bf420c08bd484629761377a06a50d58b33d309
+bash install.sh --ref 6fcad5cb4c6fe6dd89a76b320bd8e61bf74d6c50
 ```
 
 Before starting `omalink-bridge.service`, `install.sh` also verifies the SHA-256 digest of every runtime bridge and plugin file (`manifest.json`, `bridge/*.py`, `omarchy-plugin/*`).
 
 Useful installer flags:
-- `./install.sh --ref 76bf420c08bd484629761377a06a50d58b33d309` — bind remote clone to an immutable 40-char commit SHA (default: `76bf420c08bd484629761377a06a50d58b33d309`, release `v3.9.0`)
+- `./install.sh --ref 6fcad5cb4c6fe6dd89a76b320bd8e61bf74d6c50` — bind remote clone to an immutable 40-char commit SHA (default: `6fcad5cb4c6fe6dd89a76b320bd8e61bf74d6c50`, release `v3.9.1`)
 - `./install.sh --json` — machine-readable JSON output (used by AI agents)
 - `./install.sh --check --json` — read-only health, service, plugin & tool diagnostics
 - `./install.sh --tls` — enable self-signed TLS 1.2+ with SHA-256 pinning (enabled by default)
@@ -80,10 +80,10 @@ No Python pip dependencies are required — the bridge runs on **Python 3.11+ st
 
 ## Pairing Your Android Phone
 
-1. Download `app-release.apk` and `SHA256SUMS` from [GitHub Release v3.9.0](https://github.com/M30W-M1X/omalink/releases/tag/v3.9.0) and verify the APK digest before installing:
+1. Download `app-release.apk` and `SHA256SUMS` from [GitHub Release v3.9.1](https://github.com/M30W-M1X/omalink/releases/tag/v3.9.1) and verify the APK digest before installing:
    ```bash
-   curl -fsSLO https://github.com/M30W-M1X/omalink/releases/download/v3.9.0/app-release.apk && \
-   curl -fsSLO https://github.com/M30W-M1X/omalink/releases/download/v3.9.0/SHA256SUMS && \
+   curl -fsSLO https://github.com/M30W-M1X/omalink/releases/download/v3.9.1/app-release.apk && \
+   curl -fsSLO https://github.com/M30W-M1X/omalink/releases/download/v3.9.1/SHA256SUMS && \
    grep '  app-release.apk$' SHA256SUMS | sha256sum -c -
    ```
 2. Click the **OmaLink badge** in your Omarchy top bar — it displays a live **QR code** by default (or run `./install.sh --show-pairing` in a local terminal).
