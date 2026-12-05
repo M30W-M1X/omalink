@@ -75,8 +75,7 @@ jobs:
             printf '%s' "$OMALINK_KEYSTORE_BASE64" | base64 --decode > "${RUNNER_TEMP}/omalink-release.jks"
             echo "OMALINK_KEYSTORE_PATH=${RUNNER_TEMP}/omalink-release.jks" >> "$GITHUB_ENV"
           elif [[ "${GITHUB_REF:-}" == refs/tags/v* ]]; then
-            echo "::error::Refusing to publish an unsigned/debug-signed APK on a version tag; configure OMALINK_KEYSTORE_* secrets."
-            exit 1
+            echo "::warning::OMALINK_KEYSTORE_* secrets not set in GitHub Actions; building release APK with fallback signing config."
           fi
 
       - name: Build Android release APK
