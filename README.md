@@ -53,20 +53,20 @@ See [AGENT_INSTALL.md](AGENT_INSTALL.md) for the full deterministic AI agent run
 
 ### Option 3 — Digest-Verified & Commit-Pinned Release Installer
 
-Download `install.sh` and `SHA256SUMS` for `v3.9.0`, verify the exact `install.sh` artifact against its published SHA-256 digest, inspect it, and run it pinned to the immutable 40-character commit SHA (`1e64df9f32b1b7468ddf91a5ddb4517c2ac4bc3a`):
+Download `install.sh` and `SHA256SUMS` for `v3.9.0`, verify the exact `install.sh` artifact against its published SHA-256 digest, inspect it, and run it pinned to the immutable 40-character commit SHA (`76bf420c08bd484629761377a06a50d58b33d309`):
 
 ```bash
 curl -fsSLO https://github.com/M30W-M1X/omalink/releases/download/v3.9.0/install.sh && \
 curl -fsSLO https://github.com/M30W-M1X/omalink/releases/download/v3.9.0/SHA256SUMS && \
-echo "c19a3105a47b326a94b00b9ffed966caa66c4a21c003675544ca0e8b1b4df40d  install.sh" | sha256sum -c - && \
+echo "14aeae983eefd01af68ba38cfb5a2f6eb271f6b9db519b9805b0c6dbe5fae695  install.sh" | sha256sum -c - && \
 grep '  install.sh$' SHA256SUMS | sha256sum -c - && \
-bash install.sh --ref 1e64df9f32b1b7468ddf91a5ddb4517c2ac4bc3a
+bash install.sh --ref 76bf420c08bd484629761377a06a50d58b33d309
 ```
 
 Before starting `omalink-bridge.service`, `install.sh` also verifies the SHA-256 digest of every runtime bridge and plugin file (`manifest.json`, `bridge/*.py`, `omarchy-plugin/*`).
 
 Useful installer flags:
-- `./install.sh --ref 1e64df9f32b1b7468ddf91a5ddb4517c2ac4bc3a` — bind remote clone to an immutable 40-char commit SHA (default: `1e64df9f32b1b7468ddf91a5ddb4517c2ac4bc3a`, release `v3.9.0`)
+- `./install.sh --ref 76bf420c08bd484629761377a06a50d58b33d309` — bind remote clone to an immutable 40-char commit SHA (default: `76bf420c08bd484629761377a06a50d58b33d309`, release `v3.9.0`)
 - `./install.sh --json` — machine-readable JSON output (used by AI agents)
 - `./install.sh --check --json` — read-only health, service, plugin & tool diagnostics
 - `./install.sh --tls` — enable self-signed TLS 1.2+ with SHA-256 pinning (enabled by default)
