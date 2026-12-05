@@ -18,6 +18,7 @@ object SecureTokenStore {
     private const val PREFS_NAME = "omalink_secure_vault"
     private const val KEY_ALIAS = "omalink_bearer_token_key_v1"
     private const val PREF_TOKEN_ENC = "enc_bearer_token"
+    private const val PREF_SAVED_HOSTS_ENC = "enc_saved_hosts_json"
 
     private fun getOrCreateKey(): SecretKey? {
         return try {
@@ -40,11 +41,11 @@ object SecureTokenStore {
         }
     }
 
-    fun saveToken(context: Context, token: String): Boolean {
+    private fun saveEncryptedString(context: Context, prefKey: String, value: String): Boolean {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        val clean = token.trim()
+        val clean = value.trim()
         if (clean.isEmpty()) {
-            prefs.edit().remove(PREF_TOKEN_ENC).apply()
+            prefs.edit().remove(prefKey).apply()
             return true
         }
         val key = getOrCreateKey() ?: return false
@@ -58,36 +59,74 @@ object SecureTokenStore {
             System.arraycopy(iv, 0, combined, 1, iv.size)
             System.arraycopy(ct, 0, combined, 1 + iv.size, ct.size)
             val encoded = Base64.encodeToString(combined, Base64.NO_WRAP)
-            prefs.edit().putString(PREF_TOKEN_ENC, encoded).apply()
+            prefs.edit().putString(prefKey, encoded).apply()
             true
         } catch (_: Exception) {
             false
         }
     }
 
-    fun readToken(context: Context): String {
+    private fun readEncryptedString(context: Context, prefKey: String): String? {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        val encoded = prefs.getString(PREF_TOKEN_ENC, null)
-        if (!encoded.isNullOrEmpty()) {
-            val key = getOrCreateKey()
-            if (key != null) {
-                try {
-                    val combined = Base64.decode(encoded, Base64.NO_WRAP)
-                    if (combined.size > 14) {
-                        val ivLen = combined[0].toInt() and 0xFF
-                        if (ivLen in 12..16 && combined.size > 1 + ivLen) {
-                            val iv = combined.copyOfRange(1, 1 + ivLen)
-                            val ct = combined.copyOfRange(1 + ivLen, combined.size)
-                            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-                            cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, iv))
-                            return String(cipher.doFinal(ct), Charsets.UTF_8).trim()
-                        }
-                    }
-                } catch (_: Exception) {
-                }
-            }
+        val encoded = prefs.getString(prefKey, null) ?: return null
+        if (encoded.isEmpty()) return null
+        val key = getOrCreateKey() ?: return null
+        return try {
+            val combined = Base64.decode(encoded, Base64.NO_WRAP)
+            if (combined.size <= 14) return null
+            val ivLen = combined[0].toInt() and 0xFF
+            if (ivLen !in 12..16 || combined.size <= 1 + ivLen) return null
+            val iv = combined.copyOfRange(1, 1 + ivLen)
+            val ct = combined.copyOfRange(1 + ivLen, combined.size)
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, iv))
+            String(cipher.doFinal(ct), Charsets.UTF_8).trim()
+        } catch (_: Exception) {
+            null
         }
-        val legacy = context.getSharedPreferences("FlutterSharedPreferences", Context.MODE_PRIVATE)
-        return (legacy.all["flutter.wizard_token"] as? String)?.trim() ?: ""
+    }
+
+    fun saveToken(context: Context, token: String): Boolean {
+        val ok = saveEncryptedString(context, PREF_TOKEN_ENC, token)
+        if (ok) {
+            context.getSharedPreferences("FlutterSharedPreferences", Context.MODE_PRIVATE)
+                .edit()
+                .remove("flutter.wizard_token")
+                .apply()
+        }
+        return ok
+    }
+
+    fun readToken(context: Context): String {
+        val decrypted = readEncryptedString(context, PREF_TOKEN_ENC)
+        if (!decrypted.isNullOrEmpty()) return decrypted
+        val legacyPrefs = context.getSharedPreferences("FlutterSharedPreferences", Context.MODE_PRIVATE)
+        val legacy = (legacyPrefs.all["flutter.wizard_token"] as? String)?.trim() ?: ""
+        if (legacy.isNotEmpty() && saveEncryptedString(context, PREF_TOKEN_ENC, legacy)) {
+            legacyPrefs.edit().remove("flutter.wizard_token").apply()
+        }
+        return legacy
+    }
+
+    fun saveHostsJson(context: Context, jsonStr: String): Boolean {
+        val ok = saveEncryptedString(context, PREF_SAVED_HOSTS_ENC, jsonStr)
+        if (ok) {
+            context.getSharedPreferences("FlutterSharedPreferences", Context.MODE_PRIVATE)
+                .edit()
+                .remove("flutter.wizard_saved_hosts_json")
+                .apply()
+        }
+        return ok
+    }
+
+    fun readHostsJson(context: Context): String {
+        val decrypted = readEncryptedString(context, PREF_SAVED_HOSTS_ENC)
+        if (!decrypted.isNullOrEmpty()) return decrypted
+        val legacyPrefs = context.getSharedPreferences("FlutterSharedPreferences", Context.MODE_PRIVATE)
+        val legacy = (legacyPrefs.all["flutter.wizard_saved_hosts_json"] as? String)?.trim() ?: ""
+        if (legacy.isNotEmpty() && saveEncryptedString(context, PREF_SAVED_HOSTS_ENC, legacy)) {
+            legacyPrefs.edit().remove("flutter.wizard_saved_hosts_json").apply()
+        }
+        return legacy
     }
 }

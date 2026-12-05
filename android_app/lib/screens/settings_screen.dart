@@ -92,13 +92,28 @@ class _SettingsScreenState extends State<SettingsScreen> {
     }
   }
 
+  Future<void> _scanQrCode() async {
+    final messenger = ScaffoldMessenger.of(context);
+    final raw = await ContinuityService.instance.scanPairQrCode();
+    if (!mounted || raw == null || raw.isEmpty) return;
+    final ok = widget.client.queuePairingUri(raw);
+    if (!ok) {
+      messenger.showSnackBar(
+        const SnackBar(
+          content: Text('Scanned QR code is not a valid omalink://pair URI.'),
+        ),
+      );
+    }
+  }
+
   Future<void> _pastePairUri() async {
+    final messenger = ScaffoldMessenger.of(context);
     final clip = await Clipboard.getData(Clipboard.kTextPlain);
     final raw = clip?.text?.trim() ?? '';
     final ok = widget.client.queuePairingUri(raw);
     if (!mounted) return;
     if (!ok) {
-      ScaffoldMessenger.of(context).showSnackBar(
+      messenger.showSnackBar(
         const SnackBar(
           content: Text(
             'Copy an omalink://pair?... URI or scan the OmaLink top-bar QR.',
@@ -202,6 +217,15 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     ),
                   ),
                   const SizedBox(height: 12),
+                  SizedBox(
+                    width: double.infinity,
+                    child: FilledButton.tonalIcon(
+                      onPressed: _scanQrCode,
+                      icon: const Icon(Icons.qr_code_scanner_rounded, size: 18),
+                      label: const Text('Scan Pairing QR Code'),
+                    ),
+                  ),
+                  const SizedBox(height: 8),
                   Row(
                     children: [
                       Expanded(
@@ -280,11 +304,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       const Spacer(),
                       TextButton.icon(
                         onPressed: () async {
+                          final messenger = ScaffoldMessenger.of(context);
                           await widget.client.saveCurrentHostProfile(
                             widget.client.systemState.hostname,
                           );
-                          if (!context.mounted) return;
-                          ScaffoldMessenger.of(context).showSnackBar(
+                          if (!mounted) return;
+                          messenger.showSnackBar(
                             const SnackBar(content: Text('Saved current host profile')),
                           );
                         },
@@ -350,9 +375,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         visualDensity: VisualDensity.compact,
                         label: Text(pair.$2, style: const TextStyle(fontSize: 11)),
                         onPressed: () async {
+                          final messenger = ScaffoldMessenger.of(context);
                           await ContinuityService.instance.setQuickTileAction(pair.$1, pair.$2);
-                          if (!context.mounted) return;
-                          ScaffoldMessenger.of(context).showSnackBar(
+                          if (!mounted) return;
+                          messenger.showSnackBar(
                             SnackBar(content: Text('Quick Tile set to: ${pair.$2}')),
                           );
                         },

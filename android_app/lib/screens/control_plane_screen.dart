@@ -270,9 +270,10 @@ class _ControlPlaneScreenState extends State<ControlPlaneScreen> {
                 Expanded(
                   child: OutlinedButton.icon(
                     onPressed: () async {
+                      final messenger = ScaffoldMessenger.of(context);
                       final active = await client.toggleDesktopAudioStream();
-                      if (!context.mounted) return;
-                      ScaffoldMessenger.of(context).showSnackBar(
+                      if (!mounted) return;
+                      messenger.showSnackBar(
                         SnackBar(
                           content: Text(
                             active
@@ -293,9 +294,10 @@ class _ControlPlaneScreenState extends State<ControlPlaneScreen> {
                 Expanded(
                   child: OutlinedButton.icon(
                     onPressed: () async {
+                      final messenger = ScaffoldMessenger.of(context);
                       final ok = await client.authenticateAndUnlockDesktop();
-                      if (!context.mounted) return;
-                      ScaffoldMessenger.of(context).showSnackBar(
+                      if (!mounted) return;
+                      messenger.showSnackBar(
                         SnackBar(
                           content: Text(
                             ok ? 'Unlocked Omarchy desktop' : 'Biometric unlock cancelled or failed',

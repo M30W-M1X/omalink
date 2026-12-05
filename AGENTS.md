@@ -16,6 +16,7 @@ This file provides architectural context, build/test commands, marketplace const
   - `omarchy_continuity.py` — Phone-to-desktop notification mirroring (`notify-send` with inline reply actions), universal clipboard (`wl-copy` / `wl-paste` + Omarchy clipboard history), URI/text handoff, and phone device state.
   - `omarchy_desktop.py` — Low-latency Wayland remote desktop frame capture (`grim`) and virtual pointer/keyboard input (`wtype`).
   - `omarchy_files.py` — Two-way file explorer, preview, upload/download, rename, and trash (`gio trash`).
+  - `omarchy_audio.py` — Live PipeWire desktop-to-phone 48 kHz stereo PCM audio streaming over `/ws/audio`.
   - `omarchy_pty.py` — Interactive login PTY shell streamed over `/ws/terminal`.
   - `test_bridge.py` — Comprehensive Python `unittest` suite covering all bridge endpoints and security invariants.
 - **[omarchy-plugin/](omarchy-plugin/)** — Omarchy top-bar Quickshell plugin (`omalink.panel`):
@@ -64,13 +65,13 @@ This file provides architectural context, build/test commands, marketplace const
   - Android `continuity.clipboard_update` must write to the system clipboard **only** when `_settings.autoSyncClipboard` is enabled.
 - **Fail-Closed Copyable Commands & Installer Digest Verification (`install.sh`, `README.md`, `AGENT_INSTALL.md`):**
   - Every copyable multi-line command block that downloads, verifies `sha256sum -c -`, and runs `install.sh` MUST chain commands with `&& \` so a checksum mismatch immediately halts execution in interactive shells.
-  - `install.sh` embeds the SHA-256 digests of all 11 runtime files (`manifest.json`, `bridge/*.py` excluding `test_bridge.py`, and `omarchy-plugin/*`) in `verify_runtime_digests()`.
-  - **Whenever you edit any of those 11 runtime files**, recompute their SHA-256 digests and update the `EOF_SHA256` block in `install.sh`:
+  - `install.sh` embeds the SHA-256 digests of all 12 runtime files (`manifest.json`, `bridge/*.py` excluding `test_bridge.py`, and `omarchy-plugin/*`) in `verify_runtime_digests()`.
+  - **Whenever you edit any of those 12 runtime files**, recompute their SHA-256 digests and update the `EOF_SHA256` block in `install.sh`:
     ```bash
-    sha256sum manifest.json bridge/omarchy_wizard_bridge.py bridge/omarchy_control.py \
-      bridge/omarchy_continuity.py bridge/omarchy_desktop.py bridge/omarchy_files.py \
-      bridge/omarchy_pty.py bridge/omarchy_sessions.py omarchy-plugin/status.py \
-      omarchy-plugin/Panel.qml omarchy-plugin/WizardIcon.qml
+    sha256sum manifest.json bridge/omarchy_wizard_bridge.py bridge/omarchy_audio.py \
+      bridge/omarchy_control.py bridge/omarchy_continuity.py bridge/omarchy_desktop.py \
+      bridge/omarchy_files.py bridge/omarchy_pty.py bridge/omarchy_sessions.py \
+      omarchy-plugin/status.py omarchy-plugin/Panel.qml omarchy-plugin/WizardIcon.qml
     ```
 
 ---
@@ -104,7 +105,7 @@ To deploy and test your changes live on the local Omarchy desktop (`omalink-brid
 
 ## 5. Aligned Release & Digest Checklist (Mandatory for Omarchy Plugin Releases)
 
-Never leave `README.md`, `AGENT_INSTALL.md`, `install.sh`, `manifest.json`, `android_app/pubspec.yaml`, or GitHub Release assets pointing to different versions, tags, or digests. Whenever releasing a new Omarchy plugin version (`vX.Y.Z`)—or whenever `install.sh` or any of the 11 runtime files change—follow this exact two-commit release procedure:
+Never leave `README.md`, `AGENT_INSTALL.md`, `install.sh`, `manifest.json`, `android_app/pubspec.yaml`, or GitHub Release assets pointing to different versions, tags, or digests. Whenever releasing a new Omarchy plugin version (`vX.Y.Z`)—or whenever `install.sh` or any of the 12 runtime files change—follow this exact two-commit release procedure:
 
 1. **Commit 1 — Runtime & Version Bump (Produces the Immutable 40-Char Commit SHA):**
    - Bump `version` in `manifest.json` (`"X.Y.Z"`) and `version` in `android_app/pubspec.yaml` (`X.Y.Z+N`).
@@ -114,7 +115,7 @@ Never leave `README.md`, `AGENT_INSTALL.md`, `install.sh`, `manifest.json`, `and
      RUNTIME_SHA="$(git rev-parse HEAD)"
      ```
 2. **Commit 2 — Installer, Docs & Digest Alignment:**
-   - Recompute the SHA-256 digests of all 11 runtime files (`manifest.json`, `bridge/*.py` excluding `test_bridge.py`, `omarchy-plugin/*`) and update the `EOF_SHA256` block in `install.sh`.
+   - Recompute the SHA-256 digests of all 12 runtime files (`manifest.json`, `bridge/*.py` excluding `test_bridge.py`, `omarchy-plugin/*`) and update the `EOF_SHA256` block in `install.sh`.
    - Set `RELEASE_TAG="vX.Y.Z"` and `DEFAULT_COMMIT_SHA="$RUNTIME_SHA"` in `install.sh` (and verify `./install.sh --no-restart-shell --json` passes digest verification).
    - Compute the exact SHA-256 digest of `install.sh`:
      ```bash

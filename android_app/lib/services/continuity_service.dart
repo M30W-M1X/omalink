@@ -328,6 +328,16 @@ class ContinuityService {
     }
   }
 
+  Future<String?> scanPairQrCode() async {
+    if (!Platform.isAndroid) return null;
+    try {
+      final res = await _method.invokeMethod<String>('scanPairQrCode');
+      return (res != null && res.trim().isNotEmpty) ? res.trim() : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
   Future<void> saveSecureToken(String token) async {
     if (!Platform.isAndroid) return;
     try {
@@ -339,6 +349,23 @@ class ContinuityService {
     if (!Platform.isAndroid) return '';
     try {
       final res = await _method.invokeMethod<String>('readSecureToken');
+      return res?.trim() ?? '';
+    } catch (_) {
+      return '';
+    }
+  }
+
+  Future<void> saveSecureHostsJson(String jsonStr) async {
+    if (!Platform.isAndroid) return;
+    try {
+      await _method.invokeMethod<bool>('saveSecureHostsJson', {'json': jsonStr});
+    } catch (_) {}
+  }
+
+  Future<String> readSecureHostsJson() async {
+    if (!Platform.isAndroid) return '';
+    try {
+      final res = await _method.invokeMethod<String>('readSecureHostsJson');
       return res?.trim() ?? '';
     } catch (_) {
       return '';

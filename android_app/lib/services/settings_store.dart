@@ -1,6 +1,9 @@
 import 'dart:convert';
+import 'dart:io' show Platform;
 
 import 'package:shared_preferences/shared_preferences.dart';
+
+import 'continuity_service.dart';
 
 class HostProfile {
   const HostProfile({
@@ -174,8 +177,16 @@ class SettingsStore {
 
   Future<WizardSettings> load() async {
     final prefs = await SharedPreferences.getInstance();
+    var token = '';
+    var rawHosts = '';
+    if (Platform.isAndroid) {
+      token = await ContinuityService.instance.readSecureToken();
+      rawHosts = await ContinuityService.instance.readSecureHostsJson();
+    } else {
+      token = prefs.getString(_keyToken) ?? '';
+      rawHosts = prefs.getString(_keySavedHosts) ?? '';
+    }
     var savedHosts = const <HostProfile>[];
-    final rawHosts = prefs.getString(_keySavedHosts) ?? '';
     if (rawHosts.isNotEmpty) {
       try {
         final decoded = jsonDecode(rawHosts);
@@ -190,7 +201,7 @@ class SettingsStore {
     return WizardSettings(
       host: prefs.getString(_keyHost) ?? '192.168.1.100',
       port: prefs.getInt(_keyPort) ?? 7842,
-      token: prefs.getString(_keyToken) ?? '',
+      token: token,
       demoMode: prefs.getBool(_keyDemo) ?? true,
       notifyOnComplete: prefs.getBool(_keyNotify) ?? true,
       defaultMode: prefs.getString(_keyMode) ?? 'auto',
@@ -214,9 +225,18 @@ class SettingsStore {
 
   Future<void> save(WizardSettings settings) async {
     final prefs = await SharedPreferences.getInstance();
+    final hostsJson = jsonEncode(settings.savedHosts.map((h) => h.toJson()).toList());
     await prefs.setString(_keyHost, settings.host);
     await prefs.setInt(_keyPort, settings.port);
-    await prefs.setString(_keyToken, settings.token);
+    if (Platform.isAndroid) {
+      await ContinuityService.instance.saveSecureToken(settings.token);
+      await ContinuityService.instance.saveSecureHostsJson(hostsJson);
+      await prefs.remove(_keyToken);
+      await prefs.remove(_keySavedHosts);
+    } else {
+      await prefs.setString(_keyToken, settings.token);
+      await prefs.setString(_keySavedHosts, hostsJson);
+    }
     await prefs.setBool(_keyDemo, settings.demoMode);
     await prefs.setBool(_keyNotify, settings.notifyOnComplete);
     await prefs.setString(_keyMode, settings.defaultMode);
@@ -234,9 +254,5 @@ class SettingsStore {
     await prefs.setString(_keyAvatarStyle, settings.avatarStyle);
     await prefs.setString(_keyLauncherIcon, settings.launcherIcon);
     await prefs.setBool(_keyKeepAlive, settings.keepAliveBackground);
-    await prefs.setString(
-      _keySavedHosts,
-      jsonEncode(settings.savedHosts.map((h) => h.toJson()).toList()),
-    );
   }
 }

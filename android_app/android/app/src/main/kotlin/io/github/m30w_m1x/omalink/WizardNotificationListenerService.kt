@@ -106,7 +106,8 @@ class WizardNotificationListenerService : NotificationListenerService() {
         val host = (prefs.all["flutter.wizard_host"] as? String)?.trim() ?: ""
         val port = (prefs.all["flutter.wizard_port"] as? Number)?.toInt() ?: 7842
         val token = SecureTokenStore.readToken(applicationContext)
-        val useTls = (prefs.all["flutter.wizard_use_tls"] as? Boolean) ?: false
+        val useTls = (prefs.all["flutter.wizard_use_tls"] as? Boolean) ?: true
+        val tlsFp = (prefs.all["flutter.wizard_tls_fingerprint"] as? String)?.trim() ?: ""
         if (host.isEmpty()) return
 
         val isMessage = categoryRaw == Notification.CATEGORY_MESSAGE ||
@@ -144,6 +145,7 @@ class WizardNotificationListenerService : NotificationListenerService() {
                 port = port,
                 token = token,
                 useTls = useTls,
+                tlsFp = tlsFp,
                 appName = appLabel,
                 packageName = pkg,
                 category = bridgeCategory,
@@ -172,6 +174,7 @@ class WizardNotificationListenerService : NotificationListenerService() {
         port: Int,
         token: String,
         useTls: Boolean,
+        tlsFp: String,
         appName: String,
         packageName: String,
         category: String,
@@ -184,7 +187,12 @@ class WizardNotificationListenerService : NotificationListenerService() {
         try {
             val scheme = if (useTls) "https" else "http"
             val url = URL("$scheme://$host:$port/api/continuity/notify")
-            conn = (url.openConnection() as HttpURLConnection).apply {
+            val opened = url.openConnection() as HttpURLConnection
+            if (!WizardQuickTileService.configurePinnedTls(opened, host, useTls, tlsFp)) {
+                opened.disconnect()
+                return
+            }
+            conn = opened.apply {
                 requestMethod = "POST"
                 connectTimeout = 3500
                 readTimeout = 4000
@@ -248,6 +256,7 @@ class WizardNotificationListenerService : NotificationListenerService() {
         val port = (prefs.all["flutter.wizard_port"] as? Number)?.toInt() ?: 7842
         val token = SecureTokenStore.readToken(applicationContext)
         val useTls = (prefs.all["flutter.wizard_use_tls"] as? Boolean) ?: true
+        val tlsFp = (prefs.all["flutter.wizard_tls_fingerprint"] as? String)?.trim() ?: ""
         if (host.isEmpty() || token.isEmpty()) return
 
         onNotificationRelayed?.invoke(mapOf("event" to "call_ended"))
@@ -255,7 +264,12 @@ class WizardNotificationListenerService : NotificationListenerService() {
             var conn: HttpURLConnection? = null
             try {
                 val scheme = if (useTls) "https" else "http"
-                conn = (URL("$scheme://$host:$port/api/continuity/call-state").openConnection() as HttpURLConnection).apply {
+                val opened = URL("$scheme://$host:$port/api/continuity/call-state").openConnection() as HttpURLConnection
+                if (!WizardQuickTileService.configurePinnedTls(opened, host, useTls, tlsFp)) {
+                    opened.disconnect()
+                    return@execute
+                }
+                conn = opened.apply {
                     requestMethod = "POST"
                     connectTimeout = 3000
                     readTimeout = 3500

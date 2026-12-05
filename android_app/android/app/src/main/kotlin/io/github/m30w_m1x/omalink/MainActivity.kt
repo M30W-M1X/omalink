@@ -40,6 +40,7 @@ import android.provider.OpenableColumns
 import android.provider.Settings
 import android.speech.RecognizerIntent
 import android.util.Base64
+import com.google.zxing.integration.android.IntentIntegrator
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.EventChannel
@@ -80,6 +81,7 @@ class MainActivity : FlutterActivity() {
     private var gyroListener: SensorEventListener? = null
     private var pendingSpeechResult: MethodChannel.Result? = null
     private var pendingCameraResult: MethodChannel.Result? = null
+    private var pendingQrResult: MethodChannel.Result? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -258,12 +260,34 @@ class MainActivity : FlutterActivity() {
                             result.success(null)
                         }
                     }
+                    "scanPairQrCode" -> {
+                        pendingQrResult?.success(null)
+                        pendingQrResult = result
+                        try {
+                            IntentIntegrator(this)
+                                .setDesiredBarcodeFormats(IntentIntegrator.QR_CODE)
+                                .setPrompt("Scan OmaLink Top-Bar Pairing QR Code")
+                                .setBeepEnabled(false)
+                                .setOrientationLocked(false)
+                                .initiateScan()
+                        } catch (_: Exception) {
+                            pendingQrResult = null
+                            result.success(null)
+                        }
+                    }
                     "saveSecureToken" -> {
                         val tok = call.argument<String>("token") ?: ""
                         result.success(SecureTokenStore.saveToken(applicationContext, tok))
                     }
                     "readSecureToken" -> {
                         result.success(SecureTokenStore.readToken(applicationContext))
+                    }
+                    "saveSecureHostsJson" -> {
+                        val raw = call.argument<String>("json") ?: ""
+                        result.success(SecureTokenStore.saveHostsJson(applicationContext, raw))
+                    }
+                    "readSecureHostsJson" -> {
+                        result.success(SecureTokenStore.readHostsJson(applicationContext))
                     }
                     "setQuickTileAction" -> {
                         val action = call.argument<String>("action") ?: "system.lock"
@@ -819,6 +843,13 @@ class MainActivity : FlutterActivity() {
 
     @Suppress("DEPRECATION")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        val qrScan = IntentIntegrator.parseActivityResult(requestCode, resultCode, data)
+        if (qrScan != null) {
+            val cb = pendingQrResult
+            pendingQrResult = null
+            cb?.success(qrScan.contents?.trim())
+            return
+        }
         if (requestCode == REQ_SPEECH_RECOGNIZE) {
             val cb = pendingSpeechResult
             pendingSpeechResult = null

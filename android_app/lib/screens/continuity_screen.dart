@@ -154,9 +154,10 @@ class _ContinuityScreenState extends State<ContinuityScreen>
                         ),
                         FilledButton(
                           onPressed: () async {
+                            final messenger = ScaffoldMessenger.of(context);
                             final saved = await client.acceptIncomingFileOffer();
-                            if (!context.mounted) return;
-                            ScaffoldMessenger.of(context).showSnackBar(
+                            if (!mounted) return;
+                            messenger.showSnackBar(
                               SnackBar(
                                 content: Text(
                                   saved != null ? 'Saved to $saved' : 'File download failed',

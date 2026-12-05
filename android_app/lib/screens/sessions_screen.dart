@@ -543,6 +543,8 @@ class _SessionPeekScreenState extends State<SessionPeekScreen> {
                       if (diff.files.isNotEmpty)
                         FilledButton.tonal(
                           onPressed: () async {
+                            final messenger = ScaffoldMessenger.of(context);
+                            final sheetNav = Navigator.of(ctx);
                             final msgCtrl = TextEditingController();
                             final commitMsg = await showDialog<String>(
                               context: ctx,
@@ -579,9 +581,9 @@ class _SessionPeekScreenState extends State<SessionPeekScreen> {
                               message: commitMsg,
                             );
                             if (!ctx.mounted) return;
-                            Navigator.of(ctx).pop();
+                            sheetNav.pop();
                             if (!mounted) return;
-                            ScaffoldMessenger.of(context).showSnackBar(
+                            messenger.showSnackBar(
                               SnackBar(
                                 content: Text(err ?? 'Committed: $commitMsg'),
                                 backgroundColor: err != null ? WizardColors.coralError : null,
@@ -622,15 +624,17 @@ class _SessionPeekScreenState extends State<SessionPeekScreen> {
                                   tooltip: 'Revert file',
                                   icon: Icon(Icons.undo_rounded, size: 18, color: WizardColors.coralError),
                                   onPressed: () async {
+                                    final messenger = ScaffoldMessenger.of(context);
+                                    final sheetNav = Navigator.of(ctx);
                                     final err = await widget.client.runGitAction(
                                       ws,
                                       'revert_file',
                                       relPath: f.path,
                                     );
                                     if (!ctx.mounted) return;
-                                    Navigator.of(ctx).pop();
+                                    sheetNav.pop();
                                     if (!mounted) return;
-                                    ScaffoldMessenger.of(context).showSnackBar(
+                                    messenger.showSnackBar(
                                       SnackBar(
                                         content: Text(err ?? 'Reverted ${f.path}'),
                                         backgroundColor: err != null ? WizardColors.coralError : null,

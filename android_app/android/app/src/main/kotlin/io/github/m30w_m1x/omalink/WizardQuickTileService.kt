@@ -98,6 +98,21 @@ class WizardQuickTileService : TileService() {
             }
         }
 
+        fun configurePinnedTls(
+            conn: HttpURLConnection,
+            host: String,
+            useTls: Boolean,
+            tlsFp: String,
+        ): Boolean {
+            if (!useTls) return true
+            if (conn !is HttpsURLConnection || tlsFp.trim().length != 64) {
+                return false
+            }
+            conn.sslSocketFactory = buildPinnedSslContext(tlsFp).socketFactory
+            conn.setHostnameVerifier { hostname, _ -> hostname == host }
+            return true
+        }
+
         fun sendBridgeAction(context: Context, action: String, params: Map<String, Any>): Boolean {
             val prefs = context.getSharedPreferences("FlutterSharedPreferences", Context.MODE_PRIVATE)
             val demo = (prefs.all["flutter.wizard_demo"] as? Boolean) ?: true
@@ -112,11 +127,12 @@ class WizardQuickTileService : TileService() {
             var conn: HttpURLConnection? = null
             return try {
                 val scheme = if (useTls) "https" else "http"
-                conn = (URL("$scheme://$host:$port/api/system/action").openConnection() as HttpURLConnection).apply {
-                    if (this is HttpsURLConnection && tlsFp.length == 64) {
-                        sslSocketFactory = buildPinnedSslContext(tlsFp).socketFactory
-                        setHostnameVerifier { hostname, _ -> hostname == host }
-                    }
+                val opened = URL("$scheme://$host:$port/api/system/action").openConnection() as HttpURLConnection
+                if (!configurePinnedTls(opened, host, useTls, tlsFp)) {
+                    opened.disconnect()
+                    return false
+                }
+                conn = opened.apply {
                     requestMethod = "POST"
                     connectTimeout = 3500
                     readTimeout = 4500

@@ -181,9 +181,10 @@ class _ArcaneDeckScreenState extends State<ArcaneDeckScreen> {
             icon: Icons.fingerprint_rounded,
             accent: WizardColors.emeraldSage,
             onTap: () async {
+              final messenger = ScaffoldMessenger.of(context);
               final ok = await widget.client.authenticateAndUnlockDesktop();
-              if (!context.mounted) return;
-              ScaffoldMessenger.of(context).showSnackBar(
+              if (!mounted) return;
+              messenger.showSnackBar(
                 SnackBar(
                   content: Text(ok ? 'Unlocked Omarchy desktop' : 'Unlock cancelled or failed'),
                 ),
@@ -266,7 +267,7 @@ class _ArcaneDeckScreenState extends State<ArcaneDeckScreen> {
                           border: Border.all(
                             color: t.active
                                 ? t.accent
-                                : WizardColors.outlineSoft,
+                                : WizardColors.borderSubtle,
                             width: t.active ? 1.8 : 1.0,
                           ),
                         ),

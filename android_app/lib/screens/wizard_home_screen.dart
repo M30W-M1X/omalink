@@ -238,16 +238,6 @@ class _WizardHomeScreenState extends State<WizardHomeScreen> {
                   },
                 ),
                 _ToolMenuTile(
-                  icon: Icons.dashboard_customize_rounded,
-                  accent: WizardColors.goldStarlight,
-                  title: 'Arcane Deck (Stream Deck)',
-                  subtitle: 'Landscape macro pad, Port Peek, PC-to-Phone Audio & Unlock',
-                  onTap: () {
-                    Navigator.of(ctx).pop();
-                    _openArcaneDeck();
-                  },
-                ),
-                _ToolMenuTile(
                   icon: Icons.touch_app_rounded,
                   accent: WizardColors.violetArcane,
                   title: 'Wireless Trackpad & Slides',
@@ -295,6 +285,16 @@ class _WizardHomeScreenState extends State<WizardHomeScreen> {
                   onTap: () {
                     Navigator.of(ctx).pop();
                     widget.onOpenSettings();
+                  },
+                ),
+                _ToolMenuTile(
+                  icon: Icons.dashboard_customize_rounded,
+                  accent: WizardColors.goldStarlight,
+                  title: 'Arcane Deck (Stream Deck)',
+                  subtitle: 'Landscape macro pad, Port Peek, PC-to-Phone Audio & Unlock',
+                  onTap: () {
+                    Navigator.of(ctx).pop();
+                    _openArcaneDeck();
                   },
                 ),
               ],

@@ -7,6 +7,7 @@ import 'package:omalink/models/system_control.dart';
 import 'package:omalink/models/wizard_mood.dart';
 import 'package:omalink/services/bridge_client.dart';
 import 'package:omalink/services/notification_service.dart';
+import 'package:omalink/services/settings_store.dart';
 import 'package:omalink/services/tls_overrides.dart';
 import 'package:omalink/theme/wizard_theme.dart';
 
@@ -302,5 +303,62 @@ void main() {
     final shareConfirmed = await client.confirmPendingShare(displayedShare!);
     expect(shareConfirmed, isFalse);
     expect(client.pendingShare, isNull);
+  });
+
+  test('GpuInfo, OllamaState, DevPortInfo, WorkspaceDiff, and HostProfile parse cleanly', () {
+    final gpu = GpuInfo.fromJson({
+      'available': true,
+      'vendor': 'nvidia',
+      'name': 'RTX 4090',
+      'utilization_percent': 72.5,
+      'vram_used_mb': 11264,
+      'vram_total_mb': 24576,
+      'temp_c': 61,
+    });
+    expect(gpu.available, isTrue);
+    expect(gpu.name, 'RTX 4090');
+    expect(gpu.vramUsedMb, 11264);
+
+    final ollama = OllamaState.fromJson({
+      'available': true,
+      'models': [
+        {'name': 'qwen3:32b', 'size_mb': 19400, 'size_vram_mb': 19400},
+      ],
+    });
+    expect(ollama.available, isTrue);
+    expect(ollama.models.first.name, 'qwen3:32b');
+
+    final port = DevPortInfo.fromJson({
+      'port': 5173,
+      'address': '0.0.0.0',
+      'process': 'vite',
+      'lan_exposed': true,
+    });
+    expect(port.port, 5173);
+    expect(port.lanExposed, isTrue);
+
+    final diff = WorkspaceDiff.fromJson({
+      'workspace': '/home/omarchy/omalink',
+      'branch': 'feat/arcane-deck',
+      'files': [
+        {'path': 'bridge/omarchy_audio.py', 'status': 'A', 'added': 72, 'removed': 0},
+      ],
+      'diff': '+async def stream_desktop_audio_frames',
+      'truncated': false,
+    });
+    expect(diff.branch, 'feat/arcane-deck');
+    expect(diff.files.first.added, 72);
+
+    final profile = HostProfile.fromJson(
+      const HostProfile(
+        name: 'Workstation',
+        host: '192.168.1.57',
+        port: 7842,
+        token: 'secret',
+        tailscaleHost: '100.116.28.105',
+      ).toJson(),
+    );
+    expect(profile.name, 'Workstation');
+    expect(profile.tailscaleHost, '100.116.28.105');
   });
 }
